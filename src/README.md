@@ -50,7 +50,7 @@ Start / Stop / Clear controls on the right. Press **Start** to train; the scene
 animates live as the RX searches.
 
 <p align="center">
-        <img src="./media/main_screen.png" height="400">
+        <img src="media/main_screen.png" height="400">
 </p>
    <p align="center">The main GUI with the RX and TX antennas</p>
 
@@ -148,7 +148,7 @@ radial scale so a small ripple is still visible.
    <p align="center">The Default Radiation Pattern</p>
 
 <p align="center">
-        <img src="media/load_data21.PNG" height="250">
+        <img src="media/load_data_2.PNG" height="250">
 </p>
    <p align="center">The Radiation Pattern with Imported Simulation Data</p>
 
