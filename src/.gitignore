@@ -1,0 +1,17 @@
+__pycache__/
+*.py[cod]
+*.egg-info/
+.venv/
+venv/
+
+# simulator run artifacts
+exports/
+q_tables.npz
+
+# OS / editor
+.DS_Store
+.idea/
+.vscode/
+.coverage
+.pytest_cache/
+htmlcov/

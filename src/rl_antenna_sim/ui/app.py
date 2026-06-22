@@ -1,0 +1,705 @@
+##--------------------------------------------------------------------\
+#   Reconfigurable Antenna RL Simulator
+#   'ui/app.py'
+#   Flet front end. Mirrors the original wx layout: 3D scene on the
+#   left; RX / TX / RL settings tabs, a status log, and
+#   Start / Stop / Clear buttons on the right.
+#   Targets flet >= 0.85 (new Tabs/TabBar/TabBarView architecture).
+#
+#   Author(s): Lauren Linkous (LINKOUSLC@vcu.edu)
+##--------------------------------------------------------------------\
+
+import time
+import flet as ft
+
+from sim.antenna import Antenna
+from sim.environment import AlignmentEnv
+from sim.pattern import RadiationPattern
+from rl.trainer import Trainer
+from ui.plot3d import SceneRenderer
+from ui.polar import render_pattern_base64, render_cone_placeholder_base64
+
+SIDEBAR_COLOR = "#D8BFD8"          # Thistle, from gui_constants.py
+MAIN_BACKGROUND_COLOR = "#E0E0FF"  # from gui_constants.py
+TEXT_COLOR = "#2A0A4A"             # very dark purple, readable on lavender
+
+
+def _num_field(label, value, width=105):
+    return ft.TextField(
+        label=label, value=str(value), width=width, dense=True,
+        color=TEXT_COLOR,
+        text_style=ft.TextStyle(color=TEXT_COLOR),
+        label_style=ft.TextStyle(color=TEXT_COLOR),
+    )
+
+
+def _hdr(text, size=None):
+    """Section label / heading in the dark text color."""
+    return ft.Text(text, color=TEXT_COLOR,
+                   weight=ft.FontWeight.BOLD if size is None else None,
+                   size=size)
+
+
+class NodeSettingsTab(ft.Column):
+    """Position / orientation / beam / limit / RF fields for one antenna."""
+
+    def __init__(self, title, antenna, on_apply, rf_field="tx_power"):
+        self.antenna = antenna
+        self._on_apply = on_apply
+        self._rf_field = rf_field
+        a = antenna
+        self.f_x = _num_field("x", a.base_position[0])
+        self.f_y = _num_field("y", a.base_position[1])
+        self.f_z = _num_field("z", a.base_position[2])
+        self.f_pan = _num_field("pan°", a.pan)
+        self.f_tilt = _num_field("tilt°", a.tilt)
+        self.f_hpbw = _num_field("HPBW°", a.hpbw)
+        self.f_pan_lo = _num_field("pan min", a.pan_limits[0])
+        self.f_pan_hi = _num_field("pan max", a.pan_limits[1])
+        self.f_tilt_lo = _num_field("tilt min", a.tilt_limits[0])
+        self.f_tilt_hi = _num_field("tilt max", a.tilt_limits[1])
+        self.f_lin_x = _num_field("±x", a.linear_limits[0])
+        self.f_lin_y = _num_field("±y", a.linear_limits[1])
+        self.f_lin_z = _num_field("±z", a.linear_limits[2])
+        if rf_field == "tx_power":
+            self.f_rf = _num_field("TX power (dBm)", a.tx_power_dbm, width=160)
+        else:
+            self.f_rf = _num_field("Sensitivity (dBm)", a.sensitivity_dbm,
+                                   width=160)
+        super().__init__(
+            controls=[
+                _hdr(title),
+                _hdr("Position"),
+                ft.Row([self.f_x, self.f_y, self.f_z]),
+                _hdr("Orientation & beam"),
+                ft.Row([self.f_pan, self.f_tilt, self.f_hpbw]),
+                _hdr("Rotational limits"),
+                ft.Row([self.f_pan_lo, self.f_pan_hi]),
+                ft.Row([self.f_tilt_lo, self.f_tilt_hi]),
+                _hdr("Linear movement limits (0 = locked)"),
+                ft.Row([self.f_lin_x, self.f_lin_y, self.f_lin_z]),
+                _hdr("RF"),
+                ft.Row([self.f_rf]),
+                ft.Row([ft.Button(content="Apply", on_click=self._apply)],
+                       alignment=ft.MainAxisAlignment.END),
+            ],
+            spacing=8,
+            scroll=ft.ScrollMode.AUTO,
+        )
+
+    def _apply(self, e=None):
+        a = self.antenna
+        try:
+            a.set_base_position(float(self.f_x.value),
+                                float(self.f_y.value),
+                                float(self.f_z.value))
+            a.pan = float(self.f_pan.value)
+            a.tilt = float(self.f_tilt.value)
+            a.hpbw = float(self.f_hpbw.value)
+            a.pan_limits = (float(self.f_pan_lo.value), float(self.f_pan_hi.value))
+            a.tilt_limits = (float(self.f_tilt_lo.value), float(self.f_tilt_hi.value))
+            a.linear_limits = (abs(float(self.f_lin_x.value)),
+                               abs(float(self.f_lin_y.value)),
+                               abs(float(self.f_lin_z.value)))
+            if self._rf_field == "tx_power":
+                a.tx_power_dbm = float(self.f_rf.value)
+            else:
+                a.sensitivity_dbm = float(self.f_rf.value)
+        except ValueError:
+            self._on_apply(f"{a.name}: invalid number in settings", error=True)
+            return
+        self._on_apply(f"{a.name} settings applied")
+
+
+class RLSettingsTab(ft.Column):
+    """Learning hyperparameters + link/run/visualization options."""
+
+    def __init__(self, on_apply, on_save_q=None, on_load_q=None,
+                 on_export=None):
+        self._on_apply = on_apply
+        self.f_alpha = _num_field("alpha", 0.3)
+        self.f_gamma = _num_field("gamma", 0.9)
+        self.f_eps = _num_field("epsilon", 0.3)
+        self.f_decay = _num_field("eps decay", 0.995)
+        self.f_step = _num_field("step (deg)", 5)
+        self.f_lin_step = _num_field("move step (m)", 1.0)
+        self.f_freq = _num_field("freq (GHz)", 5.8)
+        self.f_max_steps = _num_field("max steps/ep", 250)
+        self.f_episodes = _num_field("episodes", 400)
+        self.f_render_every = _num_field("draw every N", 4)
+        self.f_delay = _num_field("delay (ms)", 30)
+        self.sw_greedy = ft.Switch(label="Greedy demo (no learning)",
+                                   value=False,
+                                   label_text_style=ft.TextStyle(color=TEXT_COLOR))
+        super().__init__(
+            controls=[
+                _hdr("Q-learning"),
+                ft.Row([self.f_alpha, self.f_gamma]),
+                ft.Row([self.f_eps, self.f_decay]),
+                _hdr("Link & motion"),
+                ft.Row([self.f_freq, self.f_step, self.f_lin_step]),
+                _hdr("Episodes"),
+                ft.Row([self.f_max_steps, self.f_episodes]),
+                _hdr("Visualization"),
+                ft.Row([self.f_render_every, self.f_delay]),
+                self.sw_greedy,
+                _hdr("Data"),
+                ft.Row([
+                    ft.Button(content="Save Q", on_click=on_save_q),
+                    ft.Button(content="Load Q", on_click=on_load_q),
+                    ft.Button(content="Export run", on_click=on_export),
+                ]),
+                ft.Row([
+                    ft.Button(content="Apply", on_click=self._apply),
+                ], alignment=ft.MainAxisAlignment.END),
+            ],
+            spacing=8,
+            scroll=ft.ScrollMode.AUTO,
+        )
+
+    def values(self):
+        return dict(
+            alpha=float(self.f_alpha.value),
+            gamma=float(self.f_gamma.value),
+            epsilon=float(self.f_eps.value),
+            epsilon_decay=float(self.f_decay.value),
+            step_deg=float(self.f_step.value),
+            lin_step=float(self.f_lin_step.value),
+            freq_ghz=float(self.f_freq.value),
+            max_steps=int(self.f_max_steps.value),
+            episodes=int(self.f_episodes.value),
+            render_every=max(1, int(self.f_render_every.value)),
+            delay_s=max(0.0, float(self.f_delay.value)) / 1000.0,
+            greedy=bool(self.sw_greedy.value),
+        )
+
+    def _apply(self, e=None):
+        try:
+            self.values()
+        except ValueError:
+            self._on_apply("RL: invalid number in settings", error=True)
+            return
+        self._on_apply("RL settings applied")
+
+
+def _dropdown(label, value, options):
+    return ft.Dropdown(
+        label=label, value=value, width=420,
+        color=TEXT_COLOR, label_style=ft.TextStyle(color=TEXT_COLOR),
+        options=[ft.DropdownOption(key=k, text=t) for k, t in options],
+    )
+
+
+class ExperimentTab(ft.Column):
+    """Chooses which experiment runs: scenario, what the RX can sense,
+    and how the TX behaves."""
+
+    def __init__(self, on_apply):
+        self._on_apply = on_apply
+        self.dd_scenario = _dropdown(
+            "Scenario", "search",
+            [("search", "Search — TX fixed, RX must find it"),
+             ("track", "Track — start aligned, TX drifts, RX follows")])
+        self.dd_sensing = _dropdown(
+            "RX sensing", "error",
+            [("error", "Pointing error — RX knows the bearing (fast)"),
+             ("encoder", "Encoder + signal — RX discovers it blind")])
+        self.dd_tx = _dropdown(
+            "TX aim", "true",
+            [("true", "TX points straight at RX"),
+             ("misaim", "TX fixed, slightly off (tighter alignment)")])
+        self.f_drift_period = _num_field("drift every N steps", 30, width=150)
+        self.f_drift_deg = _num_field("drift size (deg)", 6, width=150)
+        super().__init__(
+            controls=[
+                _hdr("Experiment"),
+                self.dd_scenario,
+                self.dd_sensing,
+                self.dd_tx,
+                _hdr("Track drift (track scenario only)"),
+                ft.Row([self.f_drift_period, self.f_drift_deg]),
+                ft.Text("Changing scenario, sensing, or step size starts a "
+                        "fresh Q-table.", size=11, color=TEXT_COLOR),
+                ft.Row([ft.Button(content="Apply", on_click=self._apply)],
+                       alignment=ft.MainAxisAlignment.END),
+            ],
+            spacing=10,
+            scroll=ft.ScrollMode.AUTO,
+        )
+
+    def values(self):
+        return dict(
+            scenario=self.dd_scenario.value,
+            sensing=self.dd_sensing.value,
+            tx_points_at_rx=(self.dd_tx.value == "true"),
+            drift_period=int(self.f_drift_period.value),
+            drift_deg=float(self.f_drift_deg.value),
+        )
+
+    def _apply(self, e=None):
+        try:
+            self.values()
+        except ValueError:
+            self._on_apply("Experiment: invalid number", error=True)
+            return
+        self._on_apply("Experiment settings applied")
+
+
+class PatternsTab(ft.Column):
+    """Load a measured/simulated radiation pattern CSV for the TX and/or
+    RX, or revert either to the analytic cone. Shows the two principal-
+    plane polar cuts for each node."""
+
+    def __init__(self, tx, rx, on_load, on_clear):
+        self.tx = tx
+        self.rx = rx
+        self._on_load = on_load     # on_load(node_key)  -> triggers picker
+        self._on_clear = on_clear   # on_clear(node_key)
+        self.tx_status = ft.Text("TX: ideal cone", size=12, color=TEXT_COLOR)
+        self.rx_status = ft.Text("RX: ideal cone", size=12, color=TEXT_COLOR)
+        # polar preview images, seeded with each node's current cone so
+        # they always have a src (flet 0.85 requires it); the App
+        # refreshes them on load/clear
+        tx0 = render_cone_placeholder_base64("TX", tx.hpbw, color="tab:blue",
+                                             width_px=560, height_px=290)
+        rx0 = render_cone_placeholder_base64("RX", rx.hpbw, color="tab:orange",
+                                             width_px=560, height_px=290)
+        self.tx_img = ft.Image(src=f"data:image/png;base64,{tx0}",
+                               width=440, height=230, fit=ft.BoxFit.CONTAIN)
+        self.rx_img = ft.Image(src=f"data:image/png;base64,{rx0}",
+                               width=440, height=230, fit=ft.BoxFit.CONTAIN)
+        super().__init__(
+            controls=[
+                _hdr("Radiation patterns"),
+                ft.Text("Load a CSV of phi, theta, gain(dBi) over the "
+                        "sphere (e.g. an HFSS export). Without one, the "
+                        "node uses the ideal cone.", size=11,
+                        color=TEXT_COLOR),
+                _hdr("TX"),
+                ft.Row([ft.Button(content="Load TX CSV",
+                                  on_click=lambda e: self._on_load("tx")),
+                        ft.Button(content="Revert TX to cone",
+                                  on_click=lambda e: self._on_clear("tx"))]),
+                self.tx_status,
+                self.tx_img,
+                _hdr("RX"),
+                ft.Row([ft.Button(content="Load RX CSV",
+                                  on_click=lambda e: self._on_load("rx")),
+                        ft.Button(content="Revert RX to cone",
+                                  on_click=lambda e: self._on_clear("rx"))]),
+                self.rx_status,
+                self.rx_img,
+            ],
+            spacing=8,
+            scroll=ft.ScrollMode.AUTO,
+        )
+
+
+class App:
+    def __init__(self, page: ft.Page):
+        self.page = page
+        page.title = "Reconfigurable Antenna RL Simulator"
+        page.bgcolor = MAIN_BACKGROUND_COLOR
+        # default every control's text to the dark purple so nothing
+        # falls back to the faint theme grey on the lavender background
+        page.theme = ft.Theme(
+            text_theme=ft.TextTheme(
+                body_medium=ft.TextStyle(color=TEXT_COLOR),
+                body_small=ft.TextStyle(color=TEXT_COLOR),
+                body_large=ft.TextStyle(color=TEXT_COLOR),
+                label_medium=ft.TextStyle(color=TEXT_COLOR),
+                title_medium=ft.TextStyle(color=TEXT_COLOR),
+            )
+        )
+        page.window.width = 1372
+        page.window.height = 760
+
+        # --- simulation core ---
+        self.tx = Antenna("TX", (0.0, 0.0, 5.0), hpbw=15,
+                          tilt_limits=(-45, 45), color="tab:blue")
+        self.rx = Antenna("RX", (18.0, 22.0, 8.0), hpbw=15,
+                          tilt_limits=(-45, 45), color="tab:orange")
+        self.env = AlignmentEnv(self.tx, self.rx, step_deg=5)
+        self.trainer = None
+        self.running = False
+        self._loop = None
+
+        # --- left: 3D scene ---
+        self.renderer = SceneRenderer(self.env)
+        first_frame = self.renderer.render_base64()
+        self.img = ft.Image(src=f"data:image/png;base64,{first_frame}",
+                            width=760, height=560, fit=ft.BoxFit.CONTAIN)
+
+        # --- right: tabs, status log, buttons ---
+        self.tab_exp = ExperimentTab(self.on_experiment_applied)
+        self.tab_rx = NodeSettingsTab("RX Node", self.rx, self.on_node_applied,
+                                      rf_field="sensitivity")
+        self.tab_tx = NodeSettingsTab("TX Node", self.tx, self.on_node_applied,
+                                      rf_field="tx_power")
+        self.tab_pat = PatternsTab(self.tx, self.rx,
+                                   on_load=self.on_load_pattern,
+                                   on_clear=self.on_clear_pattern)
+        self.tab_rl = RLSettingsTab(self.log_applied,
+                                    on_save_q=self.on_save_q,
+                                    on_load_q=self.on_load_q,
+                                    on_export=self.on_export_run)
+
+        # file picker service for pattern CSVs
+        self.file_picker = ft.FilePicker()
+        page.services.append(self.file_picker)
+
+        tabs = ft.Tabs(
+            length=5,
+            expand=True,
+            content=ft.Column([
+                ft.TabBar(
+                    label_color=TEXT_COLOR,
+                    unselected_label_color="#6A4A8A",
+                    indicator_color=TEXT_COLOR,
+                    scrollable=True,
+                    tab_alignment=ft.TabAlignment.START,
+                    tabs=[ft.Tab(label="Experiment"),
+                          ft.Tab(label="RX Node"),
+                          ft.Tab(label="TX Node"),
+                          ft.Tab(label="Patterns"),
+                          ft.Tab(label="RL Options")]),
+                ft.TabBarView(expand=True, controls=[
+                    ft.Container(self.tab_exp, padding=10),
+                    ft.Container(self.tab_rx, padding=10),
+                    ft.Container(self.tab_tx, padding=10),
+                    ft.Container(self.tab_pat, padding=10),
+                    ft.Container(self.tab_rl, padding=10),
+                ]),
+            ]),
+        )
+
+        self.status = ft.ListView(expand=True, spacing=2, auto_scroll=True)
+        status_box = ft.Container(
+            content=ft.Column([_hdr("Status:"),
+                               self.status]),
+            bgcolor=ft.Colors.WHITE, border_radius=6, padding=10, expand=True,
+        )
+
+        self.btn_start = ft.Button(content="Start", on_click=self.on_start)
+        self.btn_stop = ft.Button(content="Stop", on_click=self.on_stop,
+                                  disabled=True)
+        self.btn_clear = ft.Button(content="Clear", on_click=self.on_clear)
+        buttons = ft.Row([self.btn_start, self.btn_stop, self.btn_clear],
+                         alignment=ft.MainAxisAlignment.CENTER)
+
+        right = ft.Container(
+            width=552, padding=10, bgcolor=SIDEBAR_COLOR, border_radius=8,
+            content=ft.Column([
+                ft.Container(tabs, expand=3, bgcolor=ft.Colors.WHITE,
+                             border_radius=6, padding=4),
+                status_box,
+                buttons,
+            ], expand=True, spacing=10),
+        )
+
+        page.add(ft.Row(
+            [ft.Container(self.img, expand=True,
+                          alignment=ft.Alignment(0, 0)),
+             right],
+            expand=True,
+        ))
+
+        self.log("Ready. Configure the nodes, then press Start to train.")
+        self.refresh_pattern_previews()
+
+    # ---------------- helpers ----------------
+
+    def _ui(self, fn):
+        """Run a UI mutation + flush on the page's event loop.
+
+        From a background (training) thread, calling control.update()
+        directly doesn't flush: flet's update path relies on a context
+        var that is only set on the main async loop, so patches sat
+        unsent until a real UI event forced a sync. Marshalling onto the
+        loop with call_soon_threadsafe sets that context correctly.
+        """
+        loop = getattr(self, "_loop", None)
+        if loop is None:
+            # main thread (button handlers, construction): run inline
+            fn()
+            try:
+                self.page.update()
+            except (AssertionError, RuntimeError):
+                pass
+            return
+
+        def _do():
+            fn()
+            self.page.update()
+        loop.call_soon_threadsafe(_do)
+
+    def log(self, text, error=False):
+        ts = time.strftime("%H:%M:%S")
+        color = ft.Colors.RED_700 if error else TEXT_COLOR
+
+        def _append():
+            self.status.controls.append(
+                ft.Text(f"[{ts}] {text}", size=12, color=color))
+            if len(self.status.controls) > 400:
+                del self.status.controls[:100]
+        self._ui(_append)
+
+    def log_applied(self, msg, error=False):
+        self.log(msg, error=error)
+
+    # ---------------- pattern handlers ----------------
+
+    def _node(self, key):
+        return self.tx if key == "tx" else self.rx
+
+    def refresh_pattern_previews(self):
+        """Update both polar preview images in the Patterns tab."""
+        def _do():
+            for key, img, status, color, name in (
+                    ("tx", self.tab_pat.tx_img, self.tab_pat.tx_status,
+                     "tab:blue", "TX"),
+                    ("rx", self.tab_pat.rx_img, self.tab_pat.rx_status,
+                     "tab:orange", "RX")):
+                ant = self._node(key)
+                if ant.pattern is not None:
+                    b64 = render_pattern_base64(ant.pattern, name, color=color,
+                                                width_px=560, height_px=290)
+                    status.value = f"{name}: {ant.pattern.summary()}"
+                else:
+                    b64 = render_cone_placeholder_base64(
+                        name, ant.hpbw, color=color,
+                        width_px=560, height_px=290)
+                    status.value = f"{name}: ideal cone (HPBW {ant.hpbw:.0f}°)"
+                img.src = f"data:image/png;base64,{b64}"
+        self._ui(_do)
+
+    def on_load_pattern(self, key):
+        """Open the native picker (async) and load the chosen CSV."""
+        self._loop = self.page.loop
+
+        async def _pick():
+            files = await self.file_picker.pick_files(
+                dialog_title=f"Choose {key.upper()} pattern CSV",
+                allowed_extensions=["csv"], allow_multiple=False)
+            if not files:
+                return
+            path = files[0].path
+            try:
+                pat = RadiationPattern.from_csv(path)
+            except (ValueError, OSError) as ex:
+                self.log(f"{key.upper()} pattern load failed: {ex}",
+                         error=True)
+                return
+            ant = self._node(key)
+            ant.set_pattern(pat)
+            self.log(f"{key.upper()} pattern loaded — {pat.summary()}")
+            # a real pattern's gain level rarely matches the default
+            # sensitivity; recalibrate so the link can still close
+            sens, best = self.env.auto_calibrate_sensitivity()
+            self.tab_rx.f_rf.value = str(sens)
+            self.log(f"RX sensitivity auto-set to {sens} dBm "
+                     f"(best-aligned Pr {best:.1f} dBm)")
+            if not self.env.link_feasible():
+                self.log("Warning: link still infeasible with this pattern — "
+                         "check geometry / TX power.", error=True)
+            # pattern changes the gain landscape → existing Q-table stale
+            if self.trainer is not None:
+                self.trainer = None
+                self.log("Pattern changed — Q-table will reset on next Start.")
+            self.env.reset()
+            self.refresh_pattern_previews()
+            self.refresh_plot()
+            self._loop = None
+
+        self.page.run_task(_pick)
+
+    def on_clear_pattern(self, key):
+        ant = self._node(key)
+        if ant.pattern is None:
+            self.log(f"{key.upper()} already using the ideal cone.")
+            return
+        ant.set_pattern(None)
+        self.log(f"{key.upper()} reverted to the ideal cone.")
+        if self.trainer is not None:
+            self.trainer = None
+            self.log("Pattern changed — Q-table will reset on next Start.")
+        self.env.reset()
+        self.refresh_pattern_previews()
+        self.refresh_plot()
+
+    def on_node_applied(self, msg, error=False):
+        self.log(msg, error=error)
+        if not error:
+            self.env._refresh_ranges()
+            self.env.reset()
+            self.refresh_pattern_previews()
+            self.refresh_plot()
+
+    def on_experiment_applied(self, msg, error=False):
+        self.log(msg, error=error)
+        if error:
+            return
+        ev = self.tab_exp.values()
+        self.env.scenario = ev["scenario"]
+        self.env.set_sensing(ev["sensing"])
+        self.env.tx_points_at_rx = ev["tx_points_at_rx"]
+        self.env.drift_period = ev["drift_period"]
+        self.env.drift_deg = ev["drift_deg"]
+        # a config change may invalidate the current Q-table
+        if self.trainer is not None and not self.trainer.matches(self.env):
+            self.trainer = None
+            self.log("Experiment changed — Q-table will reset on next Start.")
+        self.env.reset()
+        self.refresh_plot()
+
+    Q_PATH = "q_tables.npz"
+
+    def on_save_q(self, e=None):
+        if self.trainer is None:
+            self.log("Nothing to save yet — train first.", error=True)
+            return
+        self.trainer.save(self.Q_PATH)
+        self.log(f"Q-tables saved to {self.Q_PATH} "
+                 f"(episode {self.trainer.episode})")
+
+    def on_export_run(self, e=None):
+        from rl.export import export_run
+        if self.trainer is None or not self.trainer.episode_log:
+            self.log("Nothing to export yet — run training first.",
+                     error=True)
+            return
+        try:
+            folder = export_run(self)
+        except (ValueError, OSError) as ex:
+            self.log(f"Export failed: {ex}", error=True)
+            return
+        import os
+        n_ep = len(self.trainer.episode_log)
+        n_st = len(self.trainer.step_log)
+        self.log(f"Exported {n_ep} episodes + {n_st} step rows to "
+                 f"{os.path.relpath(folder)}  "
+                 f"(episodes.csv, steps.csv, run_config.json, "
+                 f"learning_curve.png, final_scene.png)")
+
+    def on_load_q(self, e=None):
+        import os
+        if not os.path.exists(self.Q_PATH):
+            self.log(f"No saved Q-tables found at {self.Q_PATH}", error=True)
+            return
+        try:
+            v = self.tab_rl.values()
+            self._ensure_trainer(v)
+            self.trainer.load(self.Q_PATH)
+            self.log(f"Q-tables loaded (episode {self.trainer.episode}, "
+                     f"ε={self.trainer.rx_agent.epsilon:.3f})")
+        except (ValueError, KeyError) as ex:
+            self.log(f"Load failed: {ex}", error=True)
+
+    def _ensure_trainer(self, v):
+        """Create the trainer, or rebuild it if the state/action space
+        changed (step size, movement limits, scenario, or sensing mode)."""
+        ev = self.tab_exp.values()
+        self.env.scenario = ev["scenario"]
+        self.env.set_sensing(ev["sensing"])
+        self.env.tx_points_at_rx = ev["tx_points_at_rx"]
+        self.env.drift_period = ev["drift_period"]
+        self.env.drift_deg = ev["drift_deg"]
+        self.env.set_step_deg(v["step_deg"])
+        self.env.set_lin_step(v["lin_step"])
+        self.env.link.freq_ghz = v["freq_ghz"]
+        self.env._refresh_ranges()
+        if self.trainer is not None and not self.trainer.matches(self.env):
+            self.log("State/action space changed — Q-table reset.")
+            self.trainer = None
+        if self.trainer is None:
+            self.trainer = Trainer(self.env, alpha=v["alpha"],
+                                   gamma=v["gamma"], epsilon=v["epsilon"],
+                                   epsilon_decay=v["epsilon_decay"],
+                                   max_steps=v["max_steps"])
+        else:
+            self.trainer.max_steps = v["max_steps"]
+            ag = self.trainer.rx_agent
+            ag.alpha, ag.gamma = v["alpha"], v["gamma"]
+            ag.epsilon_decay = v["epsilon_decay"]
+
+    def refresh_plot(self, episode=None, step=None):
+        eps = self.trainer.rx_agent.epsilon if self.trainer else None
+        b64 = self.renderer.render_base64(episode=episode, step=step,
+                                          epsilon=eps)
+
+        def _set():
+            self.img.src = f"data:image/png;base64,{b64}"
+        self._ui(_set)
+
+    # ---------------- button handlers ----------------
+
+    def on_start(self, e=None):
+        if self.running:
+            return
+        try:
+            v = self.tab_rl.values()
+        except ValueError:
+            self.log("RL settings contain an invalid number", error=True)
+            return
+        self._ensure_trainer(v)
+        mode = "greedy demo" if v["greedy"] else "training"
+        self.log(f"Starting {mode}: {v['episodes']} episodes ...")
+        self.running = True
+        self.btn_start.disabled = True
+        self.btn_stop.disabled = False
+        self.page.update()  # main thread: flush button state directly
+        # capture the page's event loop so the worker thread can marshal
+        # UI updates back onto it (see _ui)
+        self._loop = self.page.loop
+        self.page.run_thread(self._run_loop, v)
+
+    def _run_loop(self, v):
+        def on_step(ep, st):
+            self.refresh_plot(episode=ep, step=st)
+            if v["delay_s"] > 0:
+                time.sleep(v["delay_s"])
+
+        def on_episode(ep, steps, success):
+            tag = "link up" if success else "no link"
+            if success or ep % 10 == 0:
+                self.log(f"Episode {ep}: {tag} in {steps} steps "
+                         f"(ε={self.trainer.rx_agent.epsilon:.3f})")
+
+        try:
+            self.trainer.run(v["episodes"], greedy=v["greedy"],
+                             on_step=on_step, on_episode=on_episode,
+                             render_every=v["render_every"])
+            self.log("Run complete." if not self.trainer.stop_flag
+                     else "Stopped.")
+        finally:
+            self.running = False
+            self.btn_start.disabled = False
+            self.btn_stop.disabled = True
+            self._flush_buttons()
+            self.refresh_plot()
+            self._loop = None
+
+    def _flush_buttons(self):
+        def _noop():
+            pass
+        # the disabled flags are already set on the control objects;
+        # marshalling a flush ships them to the client
+        self._ui(_noop)
+
+    def on_stop(self, e=None):
+        if self.trainer:
+            self.trainer.stop()
+        self.log("Stopping ...")
+
+    def on_clear(self, e=None):
+        self.on_stop(e)
+        if self.trainer:
+            self.trainer.reset_learning()
+        self.env.reset()
+        self.status.controls.clear()
+        self.log("Cleared: Q-table reset, RX orientation re-randomized.")
+        self.refresh_plot()
+
+
+def run(page: ft.Page):
+    App(page)

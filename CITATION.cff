@@ -1,0 +1,56 @@
+cff-version: 1.2.0
+message: "If you use this software or its underlying work, please cite the paper below."
+title: "Reinforcement Learning Controlled Mechanically Reconfigurable Antennas"
+abstract: >-
+  An open-source Python simulation environment for developing and evaluating
+  reinforcement-learning control of mechanically reconfigurable planar antennas,
+  with a transmitting (TX) and receiving (RX) node attempting to reestablish
+  communication.
+authors:
+  - family-names: Linkous
+    given-names: Lauren
+    email: linkouslc@vcu.edu
+    affiliation: "Virginia Commonwealth University"
+  - family-names: Karincic
+    given-names: Erwin
+    affiliation: "Virginia Commonwealth University"
+  - family-names: Suche
+    given-names: Michael
+    affiliation: "Virginia Commonwealth University"
+  - family-names: Topsakal
+    given-names: Erdem
+    affiliation: "Virginia Commonwealth University"
+keywords:
+  - reconfigurable antenna
+  - reinforcement learning
+  - machine learning
+repository-code: "https://github.com/LC-Linkous/2025_URSI_RL_Reconfigurable_Antennas"
+license: "GPL-2.0-only"
+preferred-citation:
+  type: conference-paper
+  title: "Reinforcement Learning Controlled Mechanically Reconfigurable Antennas"
+  authors:
+    - family-names: Linkous
+      given-names: Lauren
+      email: linkouslc@vcu.edu
+      affiliation: "Virginia Commonwealth University"
+    - family-names: Karincic
+      given-names: Erwin
+      affiliation: "Virginia Commonwealth University"
+    - family-names: Suche
+      given-names: Michael
+      affiliation: "Virginia Commonwealth University"
+    - family-names: Topsakal
+      given-names: Erdem
+      affiliation: "Virginia Commonwealth University"
+  collection-title: "2025 United States National Committee of URSI National Radio Science Meeting (USNC-URSI NRSM)"
+  conference:
+    name: "2025 United States National Committee of URSI National Radio Science Meeting (USNC-URSI NRSM)"
+    city: "Boulder"
+    region: "Colorado"
+    country: "US"
+  year: 2025
+  start: 61
+  end: 62
+  doi: "10.23919/USNC-URSINRSM66067.2025.10907084"
+  url: "https://ieeexplore.ieee.org/abstract/document/10907084"
