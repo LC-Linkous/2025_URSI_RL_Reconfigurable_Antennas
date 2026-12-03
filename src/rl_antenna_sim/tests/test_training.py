@@ -36,6 +36,13 @@ def test_search_encoder_converges(env_factory, trainer_factory):
 
 
 @pytest.mark.slow
+def test_search_encoder_signal_converges(env_factory, trainer_factory):
+    tr = trainer_factory(env_factory(sensing="encoder_signal",
+                                     scenario="search"), episodes=1500)
+    assert _greedy_rate(tr) >= 0.85
+
+
+@pytest.mark.slow
 def test_search_misaimed_tx_still_solvable(env_factory, trainer_factory):
     tr = trainer_factory(env_factory(sensing="error", scenario="search",
                                      tx_points_at_rx=False), episodes=400)
@@ -45,6 +52,15 @@ def test_search_misaimed_tx_still_solvable(env_factory, trainer_factory):
 @pytest.mark.slow
 def test_track_error_holds_link(env_factory, trainer_factory):
     tr = trainer_factory(env_factory(sensing="error", scenario="track"),
+                         episodes=800, max_steps=150)
+    assert _greedy_rate(tr) >= 0.8
+
+
+@pytest.mark.slow
+def test_track_position_drift_error_follows(env_factory, trainer_factory):
+    # the TX actually moves, so the RX has to re-point to keep the link
+    tr = trainer_factory(env_factory(sensing="error", scenario="track",
+                                     drift_mode="position"),
                          episodes=800, max_steps=150)
     assert _greedy_rate(tr) >= 0.8
 

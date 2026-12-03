@@ -175,7 +175,7 @@ data buttons.
 | Button | Action |
 | ------ | ------ |
 | **Save Q** | Save the learned Q-table to `q_tables.npz`. |
-| **Load Q** | Load a Q-table (must match the current state/action shape). |
+| **Load Q** | Load `q_tables.npz` from the working directory. It must have been saved with the same sensing mode, scenario, step sizes and unlocked axes. |
 | **Export run** | Write a timestamped folder under `exports/` (see [Exporting a run](#exporting-a-run)). |
 
 ## The reinforcement learning method

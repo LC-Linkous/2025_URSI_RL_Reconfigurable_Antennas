@@ -49,14 +49,24 @@ def _run_config(app):
     """Assemble the provenance dict from the app's live state."""
     env = app.env
     tr = app.trainer
-    rv = app.tab_rl.values()
-    ev = app.tab_exp.values()
+    # Prefer the settings captured when the run was started: the text
+    # fields may have been edited since, and would then describe a run
+    # that never happened. Fall back to the live fields if no snapshot.
+    snap = getattr(app, "run_settings", None)
+    if snap:
+        rv, ev = snap["rl"], snap["exp"]
+        settings_source = "last Start"
+    else:
+        rv = app.tab_rl.values()
+        ev = app.tab_exp.values()
+        settings_source = "GUI fields at export time"
 
     def node(ant):
         return {
             "base_position": [float(x) for x in ant.base_position],
             "pan": float(ant.pan), "tilt": float(ant.tilt),
-            "hpbw_deg": float(ant.hpbw),
+            "hpbw_deg": float(ant.hpbw),          # effective
+            "cone_hpbw_deg": float(ant.cone_hpbw),
             "pan_limits": list(ant.pan_limits),
             "tilt_limits": list(ant.tilt_limits),
             "linear_limits": list(ant.linear_limits),
@@ -70,10 +80,12 @@ def _run_config(app):
 
     return {
         "timestamp": time.strftime("%Y-%m-%d %H:%M:%S"),
+        "settings_source": settings_source,
         "experiment": {
             "scenario": ev["scenario"],
             "sensing": ev["sensing"],
             "tx_points_at_rx": ev["tx_points_at_rx"],
+            "drift_mode": ev.get("drift_mode", "beam"),
             "drift_period": ev["drift_period"],
             "drift_deg": ev["drift_deg"],
         },
@@ -91,6 +103,8 @@ def _run_config(app):
         },
         "nodes": {"TX": node(env.tx), "RX": node(env.rx)},
         "training": {
+            "seed": (tr.seed if tr else None),
+            "q_table_signature": (tr.signature if tr else None),
             "episodes_completed": tr.episode if tr else 0,
             "final_epsilon": (round(float(tr.rx_agent.epsilon), 4)
                               if tr else None),
@@ -138,7 +152,8 @@ def export_run(app, base_dir=None):
 
     base_dir = base_dir or os.path.join(os.getcwd(), "exports")
     stamp = time.strftime("%Y%m%d_%H%M%S")
-    ev = app.tab_exp.values()
+    snap = getattr(app, "run_settings", None)
+    ev = snap["exp"] if snap else app.tab_exp.values()
     folder = os.path.join(base_dir,
                           f"run_{stamp}_{ev['scenario']}_{ev['sensing']}")
     os.makedirs(folder, exist_ok=True)

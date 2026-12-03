@@ -1,8 +1,8 @@
 ##--------------------------------------------------------------------\
 #   Reconfigurable Antenna RL Simulator
 #   'sim/antenna.py'
-#   Antenna node: position, pan/tilt orientation, HPBW cone geometry.
-#   Replaces the empty nodes/tx_node.py / rx_node.py stubs.
+#   Antenna node: position, pan/tilt orientation, HPBW cone geometry,
+#   motion limits, RF settings, and an optional radiation pattern.
 #
 #   Author(s): Lauren Linkous (LINKOUSLC@vcu.edu)
 ##--------------------------------------------------------------------\
@@ -25,7 +25,7 @@ def _rot_z(deg):
 class Antenna:
     """A panel antenna with a conical (HPBW) radiation pattern.
 
-    Convention (matches the original wx GUI's plane drawing):
+    Convention:
       - The panel lies in the local XZ plane; the boresight (normal)
         points along local +Y.
       - `pan`  rotates about the global Z axis (azimuth).
@@ -42,11 +42,13 @@ class Antenna:
         self.base_position = self.position.copy()
         self.pan = float(pan)
         self.tilt = float(tilt)
-        self.hpbw = float(hpbw)          # full apex angle, degrees
+        # analytic-beam HPBW (full apex angle, deg). Kept separately from
+        # any loaded pattern so editing it never clobbers the pattern's
+        # beamwidth, and reverting the pattern restores the user's value.
+        self.cone_hpbw = float(hpbw)
         self.pan_limits = tuple(pan_limits)
         self.tilt_limits = tuple(tilt_limits)
         # +/- travel from base_position per axis; 0 = axis locked
-        # (the original wx GUI's "Linear Movement Limits")
         self.linear_limits = tuple(float(v) for v in linear_limits)
         self.tx_power_dbm = float(tx_power_dbm)
         self.sensitivity_dbm = float(sensitivity_dbm)
@@ -59,23 +61,25 @@ class Antenna:
         self.pattern = None
 
     def set_pattern(self, pattern):
-        """Attach a RadiationPattern (or None to revert to the cone).
-
-        On attach, the node's HPBW is taken from the pattern's main lobe
-        (for the fallback cone drawing); on revert, the original cone
-        HPBW is restored."""
-        if pattern is not None:
-            if self.pattern is None:
-                self._cone_hpbw = self.hpbw  # remember the analytic value
-            self.hpbw = pattern.hpbw
-        else:
-            if getattr(self, "_cone_hpbw", None) is not None:
-                self.hpbw = self._cone_hpbw
+        """Attach a RadiationPattern, or None to revert to the cone."""
         self.pattern = pattern
 
     @property
+    def hpbw(self):
+        """Effective HPBW: the loaded pattern's, else the cone's."""
+        if self.pattern is not None:
+            return self.pattern.hpbw
+        return self.cone_hpbw
+
+    @hpbw.setter
+    def hpbw(self, value):
+        # always edits the analytic beam; takes effect when no pattern
+        # is loaded
+        self.cone_hpbw = float(value)
+
+    @property
     def effective_hpbw(self):
-        return self.pattern.hpbw if self.pattern is not None else self.hpbw
+        return self.hpbw
 
     # ---------------- orientation ----------------
 

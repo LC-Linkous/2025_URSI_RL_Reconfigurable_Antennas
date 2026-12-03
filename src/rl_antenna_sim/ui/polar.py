@@ -54,13 +54,15 @@ def _auto_depth(gain_dbi, peak, default=DEPTH_DB):
 def render_pattern_base64(pattern, name, color="tab:blue",
                           width_px=640, height_px=320, dpi=100,
                           auto_zoom=True):
-    """Two full principal-plane polar cuts (elevation, azimuth)."""
+    """Two principal great-circle cuts through the beam peak
+    (elevation, azimuth), with 0° at the peak, matching the cone
+    placeholder's orientation."""
     fig = Figure(figsize=(width_px / dpi, height_px / dpi), dpi=dpi,
                  tight_layout=True)
     fig.patch.set_facecolor(MAIN_BACKGROUND_COLOR)
     peak = pattern.peak_gain_dbi
-    el_a, el_g = pattern.elevation_plane()
-    az_a, az_g = pattern.azimuth_plane()
+    el_a, el_g = pattern.principal_cut("elevation")
+    az_a, az_g = pattern.principal_cut("azimuth")
     el_depth = _auto_depth(el_g, peak) if auto_zoom else DEPTH_DB
     az_depth = _auto_depth(az_g, peak) if auto_zoom else DEPTH_DB
     _polar_axis(fig, 121, el_a, el_g, peak,

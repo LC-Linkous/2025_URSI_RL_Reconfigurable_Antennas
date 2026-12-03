@@ -5,26 +5,44 @@
 #   The RX is the learning node; the TX is a (non-learning) source.
 #   Two scenarios:
 #     "search" : TX fixed, RX starts random and must find/point at it.
-#     "track"  : both start aligned; the TX drifts a little now and
-#                then, and the RX must notice (via dropped signal) and
-#                re-align.
-#   Two sensing modes for the RX state:
-#     "error"   : RX observes its true signed pointing error (fast, but
-#                 privileged — it effectively knows where the TX is).
-#     "encoder" : RX observes only its OWN absolute pan/tilt (which any
-#                 real positioner reads from its encoders) and learns,
-#                 purely from received-signal-power reward, which pose
-#                 yields a link. It is never told the target direction —
-#                 true blind discovery of this geometry.
+#     "track"  : both start aligned and the TX drifts every N steps.
+#                drift_mode chooses what drifts:
+#                  "beam"     - the TX rotates in place. The RX's best
+#                               pointing never changes; only the link
+#                               margin fluctuates (hold alignment).
+#                  "position" - the TX moves on a sphere around the RX
+#                               (and keeps aiming at it), so the RX's
+#                               best pointing moves and it must re-point.
+#   Three sensing modes for the RX state:
+#     "error"          : RX observes its true signed pointing error
+#                        (fast, but privileged — it effectively knows
+#                        where the TX is).
+#     "encoder"        : RX observes only its OWN absolute pan/tilt
+#                        (what a positioner reads from its encoders) and
+#                        learns, purely from the received-power reward,
+#                        which pose yields a link. Blind discovery of one
+#                        fixed geometry.
+#     "encoder_signal" : encoder pose plus a coarse link-margin bin, so
+#                        the RX can tell "lost the link" from "have it"
+#                        at the same pose (needed when the TX moves).
 #
 #   Author(s): Lauren Linkous (LINKOUSLC@vcu.edu)
 ##--------------------------------------------------------------------\
 
 import numpy as np
 from sim.antenna import Antenna
-from sim.link_budget import LinkBudget, gain_at, antenna_gain
+from sim.link_budget import LinkBudget, antenna_gain_toward
 
 N_DIST_BINS = 8     # distance resolution (only used when RX can move)
+
+# link-margin bin edges (dB) for "encoder_signal": <-20, -20..-10,
+# -10..-3, -3..0, >=0 (link up). Coarse on purpose: a received-power
+# reading is something a real receiver has, but every extra bin
+# multiplies the table size.
+MARGIN_EDGES_DB = (-20.0, -10.0, -3.0, 0.0)
+
+SENSING_MODES = ("error", "encoder", "encoder_signal")
+BLIND_SENSING = ("encoder", "encoder_signal")
 
 
 def _wrap180(deg):
@@ -38,13 +56,18 @@ class AntennaControl:
              step for every unlocked linear axis.
 
     The state depends on `sensing`:
-      "error"   -> (pan_error_bin, tilt_error_bin, dist_bin)
-                   signed error to the target; privileged but instant.
-      "encoder" -> (pan_bin, tilt_bin, dist_bin)
-                   the antenna's OWN absolute pan/tilt — what a real
-                   servo reads from its encoders. No target direction is
-                   ever exposed; the agent discovers which pose links by
-                   climbing the received-power reward.
+      "error"          -> (pan_error_bin, tilt_error_bin, dist_bin)
+                          signed error to the target; privileged.
+      "encoder"        -> (pan_bin, tilt_bin, dist_bin)
+                          the antenna's OWN absolute pan/tilt. No target
+                          direction is ever exposed.
+      "encoder_signal" -> (pan_bin, tilt_bin, dist_bin, margin_bin)
+                          as encoder, plus a coarse link-margin reading.
+
+    Angle bins are sized to the range the quantity can actually take:
+    absolute angles use the node's pan/tilt limits; errors use the
+    reachable error range. A full-circle pan (or pan error) is periodic,
+    so -180 and +180 fall in the same bin.
     """
 
     def __init__(self, antenna: Antenna, step_deg=5.0, lin_step=1.0,
@@ -55,6 +78,9 @@ class AntennaControl:
         self.sensing = sensing
         self.target_pos = None       # TX live position (set by env)
         self.dist_range = (1.0, 50.0)
+        # callable -> received power (dBm); set by the env. Used by
+        # "encoder_signal" when state() is called without a reading.
+        self.power_fn = None
 
     # ---- action space ----
 
@@ -117,12 +143,38 @@ class AntennaControl:
 
     @property
     def state_shape(self):
-        # both modes are (pan, tilt, dist) shaped; they differ only in
-        # WHAT the pan/tilt bins encode (error vs absolute angle)
-        return (self._n_ang_bins(), self._n_ang_bins(), self.n_dist_bins)
+        shape = (self._axis_spec("pan")[1], self._axis_spec("tilt")[1],
+                 self.n_dist_bins)
+        if self.sensing == "encoder_signal":
+            shape += (len(MARGIN_EDGES_DB) + 1,)
+        return shape
 
-    def _n_ang_bins(self):
-        return 2 * int(round(180.0 / self.step_deg)) + 1
+    def _axis_spec(self, axis):
+        """(lo, n_bins, periodic) for the pan or tilt state dimension."""
+        a = self.antenna
+        if axis == "pan":
+            lo, hi = a.pan_limits
+            if self.sensing == "error" or hi - lo >= 360.0:
+                # the error always wraps; a full-circle pan wraps too
+                return -180.0, max(1, int(round(360.0 / self.step_deg))), True
+        else:
+            lo, hi = a.tilt_limits
+            if self.sensing == "error":
+                # error = tilt - required_tilt, required_tilt in [-90, 90]
+                lo, hi = max(lo - 90.0, -180.0), min(hi + 90.0, 180.0)
+        n = int(round((hi - lo) / self.step_deg)) + 1
+        return float(lo), max(1, n), False
+
+    def _ang_bin(self, value, axis):
+        lo, n, periodic = self._axis_spec(axis)
+        if periodic:
+            width = 360.0 / n
+            return int(round((_wrap180(value) + 180.0) / width)) % n
+        return int(np.clip(round((value - lo) / self.step_deg), 0, n - 1))
+
+    def _margin_bin(self, power_dbm):
+        margin = power_dbm - self.antenna.sensitivity_dbm
+        return int(np.digitize(margin, MARGIN_EDGES_DB))
 
     def _dist_bin(self):
         if self.n_dist_bins == 1:
@@ -132,17 +184,18 @@ class AntennaControl:
         return int(np.clip(frac * self.n_dist_bins, 0, self.n_dist_bins - 1))
 
     def state(self, power_dbm=None):
-        half = int(round(180.0 / self.step_deg))
-        if self.sensing == "encoder":
+        if self.sensing in BLIND_SENSING:
             # the antenna's own absolute pan/tilt — no target info
             pa, ta = self.antenna.pan, self.antenna.tilt
         else:  # "error": signed error toward the (known) target
             pa, ta = self.errors()
-        p = int(np.clip(round(pa / self.step_deg) + half, 0,
-                        self._n_ang_bins() - 1))
-        t = int(np.clip(round(ta / self.step_deg) + half, 0,
-                        self._n_ang_bins() - 1))
-        return (p, t, self._dist_bin())
+        s = (self._ang_bin(pa, "pan"), self._ang_bin(ta, "tilt"),
+             self._dist_bin())
+        if self.sensing == "encoder_signal":
+            if power_dbm is None:
+                power_dbm = self.power_fn()
+            s += (self._margin_bin(power_dbm),)
+        return s
 
 
 class AlignmentEnv:
@@ -156,7 +209,8 @@ class AlignmentEnv:
     def __init__(self, tx: Antenna, rx: Antenna, step_deg=5.0, lin_step=1.0,
                  freq_ghz=5.8, sensing="error", scenario="search",
                  tx_points_at_rx=True, tx_misaim_deg=6.0,
-                 drift_period=25, drift_deg=8.0, seed=None):
+                 drift_period=25, drift_deg=8.0, drift_mode="beam",
+                 seed=None):
         self.tx = tx
         self.rx = rx
         self.link = LinkBudget(freq_ghz)
@@ -165,8 +219,13 @@ class AlignmentEnv:
         self.tx_misaim_deg = float(tx_misaim_deg)
         self.drift_period = int(drift_period)
         self.drift_deg = float(drift_deg)
+        self.drift_mode = drift_mode      # "beam" or "position"
+        # accumulated position drift: TX bearing seen from the RX home,
+        # as (azimuth, elevation) offsets in degrees from the base layout
+        self._drift_offset = np.zeros(2)
         self.rx_ctl = AntennaControl(rx, step_deg, lin_step, sensing=sensing)
         self.rx_ctl.target_pos = self.tx.position
+        self.rx_ctl.power_fn = self.received_power_dbm
         self.rng = np.random.default_rng(seed)
         self._step_in_episode = 0
         self._refresh_ranges()
@@ -180,7 +239,31 @@ class AlignmentEnv:
         self.rx_ctl.lin_step = float(lin_step)
 
     def set_sensing(self, sensing):
+        if sensing not in SENSING_MODES:
+            raise ValueError(f"unknown sensing mode {sensing!r}")
         self.rx_ctl.sensing = sensing
+
+    def reseed(self, seed):
+        """Restart the env's RNG (episode starts, TX drift) from seed."""
+        self.rng = np.random.default_rng(seed)
+
+    def config_signature(self):
+        """Everything that changes what a Q-table's states and actions
+        MEAN, not just its shape. Error and encoder sensing share a
+        shape but encode different quantities in the same bins, so a
+        shape check alone can't tell them apart."""
+        return {
+            "sensing": self.rx_ctl.sensing,
+            "scenario": self.scenario,
+            "drift_mode": self.drift_mode if self.scenario == "track"
+            else None,
+            "step_deg": float(self.rx_ctl.step_deg),
+            "lin_step": float(self.rx_ctl.lin_step),
+            "movable_axes": list(self.rx.movable_axes()),
+            # limits set where the absolute-angle bins sit
+            "pan_limits": [float(v) for v in self.rx.pan_limits],
+            "tilt_limits": [float(v) for v in self.rx.tilt_limits],
+        }
 
     def _refresh_ranges(self):
         self.rx_ctl.target_pos = self.tx.position
@@ -205,6 +288,7 @@ class AlignmentEnv:
 
     def reset(self):
         self._step_in_episode = 0
+        self._drift_offset[:] = 0.0
         self.rx.position[:] = self.rx.base_position
         self.tx.position[:] = self.tx.base_position
 
@@ -237,6 +321,9 @@ class AlignmentEnv:
             return False
         if self._step_in_episode > 0 and \
                 self._step_in_episode % self.drift_period == 0:
+            if self.drift_mode == "position":
+                self._drift_tx_position()
+                return True
             self.tx.rotate(
                 d_pan=float(self.rng.uniform(-self.drift_deg, self.drift_deg)),
                 d_tilt=float(self.rng.uniform(-self.drift_deg * 0.5,
@@ -249,6 +336,33 @@ class AlignmentEnv:
             return True
         return False
 
+    def _drift_tx_position(self):
+        """Move the TX along a sphere centred on the RX home position.
+
+        The TX keeps its distance (so the link budget stays comparable
+        to the beam mode) and keeps aiming at the RX, so only the RX
+        has work to do: the bearing it must point along has changed by
+        up to drift_deg in azimuth (half that in elevation) per event.
+        Accumulated drift is capped at 2*drift_deg from the starting
+        bearing, mirroring the beam-mode bound, so episodes stay
+        recoverable and the TX doesn't wander out of the tilt range."""
+        step = np.array([
+            self.rng.uniform(-self.drift_deg, self.drift_deg),
+            self.rng.uniform(-self.drift_deg * 0.5, self.drift_deg * 0.5)])
+        cap = 2.0 * self.drift_deg
+        self._drift_offset = np.clip(self._drift_offset + step,
+                                     [-cap, -cap * 0.5], [cap, cap * 0.5])
+        v0 = self.tx.base_position - self.rx.base_position
+        r = float(np.linalg.norm(v0))
+        az = np.arctan2(v0[1], v0[0]) + np.radians(self._drift_offset[0])
+        el = np.arcsin(np.clip(v0[2] / r, -1, 1)) + \
+            np.radians(self._drift_offset[1])
+        el = np.clip(el, -np.pi / 2 + 1e-3, np.pi / 2 - 1e-3)
+        self.tx.position[:] = self.rx.base_position + r * np.array(
+            [np.cos(el) * np.cos(az), np.cos(el) * np.sin(az), np.sin(el)])
+        tx_off = 0.0 if self.tx_points_at_rx else self.tx_misaim_deg
+        self._aim_tx_at_rx(tx_off)
+
     def _ideal_tx_pan(self):
         v = self.rx.position - self.tx.position
         d = v / np.linalg.norm(v)
@@ -259,7 +373,7 @@ class AlignmentEnv:
     def _snapshot(self):
         ctl = self.rx_ctl
         return {
-            "gain": antenna_gain(ctl.antenna, ctl.error()),
+            "gain": antenna_gain_toward(ctl.antenna, self.tx.position),
             "err": ctl.error(),
             "fspl": self.link.fspl_db(ctl.distance()),
             "power": self.received_power_dbm(),
@@ -268,7 +382,7 @@ class AlignmentEnv:
     def _reward(self, prev, link_up):
         ctl = self.rx_ctl
         now = self._snapshot()
-        if ctl.sensing == "encoder":
+        if ctl.sensing in BLIND_SENSING:
             # blind mode: reward only what the agent can perceive — an
             # increase in received power — plus the link bonus. No
             # angle/error terms, so nothing leaks the target direction.
@@ -307,33 +421,33 @@ class AlignmentEnv:
         loaded pattern (which may have very different peak gain than the
         analytic cone) still yields a closeable link. Returns the new
         sensitivity and the best-aligned Pr for display."""
-        save = (self.tx.pan, self.tx.tilt, self.rx.pan, self.rx.tilt,
-                self.tx.position.copy(), self.rx.position.copy())
-        self.tx.position[:] = self.tx.base_position
-        self.rx.position[:] = self.rx.base_position
-        self._refresh_ranges()
-        self.tx.pan = self._ideal_tx_pan()
-        v = self.rx.position - self.tx.position
-        d = v / np.linalg.norm(v)
-        self.tx.tilt = float(np.degrees(np.arcsin(np.clip(d[2], -1, 1))))
-        self.rx.pan, self.rx.tilt = self.rx_ctl._required_angles()
-        best = self.received_power_dbm()
-        (self.tx.pan, self.tx.tilt, self.rx.pan, self.rx.tilt,
-         txp, rxp) = save
-        self.tx.position[:] = txp
-        self.rx.position[:] = rxp
+        best = self.best_aligned_power_dbm()
         self.rx.sensitivity_dbm = round(best - margin_db, 1)
         return self.rx.sensitivity_dbm, best
+
+    def best_aligned_power_dbm(self):
+        """Received power with both nodes at home and pointed exactly at
+        each other (pan AND tilt). Node state is restored afterwards."""
+        save = (self.tx.pan, self.tx.tilt, self.rx.pan, self.rx.tilt,
+                self.tx.position.copy(), self.rx.position.copy())
+        try:
+            self.tx.position[:] = self.tx.base_position
+            self.rx.position[:] = self.rx.base_position
+            self._refresh_ranges()
+            self._aim_tx_at_rx(0.0)
+            self.rx.pan, self.rx.tilt = self.rx_ctl._required_angles()
+            return float(self.received_power_dbm())
+        finally:
+            (self.tx.pan, self.tx.tilt, self.rx.pan, self.rx.tilt,
+             txp, rxp) = save
+            self.tx.position[:] = txp
+            self.rx.position[:] = rxp
+            self._refresh_ranges()
 
     def link_feasible(self):
         """True if the best-aligned link can clear sensitivity at all
         (given current geometry, powers, and patterns)."""
-        save = (self.tx.pan, self.tx.tilt, self.rx.pan, self.rx.tilt)
-        self.tx.pan = self._ideal_tx_pan()
-        self.rx.pan, self.rx.tilt = self.rx_ctl._required_angles()
-        ok = self.received_power_dbm() >= self.rx.sensitivity_dbm
-        self.tx.pan, self.tx.tilt, self.rx.pan, self.rx.tilt = save
-        return ok
+        return self.best_aligned_power_dbm() >= self.rx.sensitivity_dbm
 
     def received_power_dbm(self):
         return self.link.received_power_dbm(self.tx, self.rx)
@@ -348,5 +462,6 @@ class AlignmentEnv:
         b["rx_aligned"] = self.rx_ctl.aligned()
         b["tx_aligned"] = self.tx.illuminates(self.rx.position)
         b["scenario"] = self.scenario
+        b["drift_mode"] = self.drift_mode
         b["sensing"] = self.rx_ctl.sensing
         return b

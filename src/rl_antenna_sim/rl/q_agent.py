@@ -1,10 +1,9 @@
 ##--------------------------------------------------------------------\
 #   Reconfigurable Antenna RL Simulator
 #   'rl/q_agent.py'
-#   Tabular Q-learning agent over an n-dimensional discrete state.
-#   Same update rule as the original rl_models/test*.py gridworld
-#   scripts, generalized to tuple states and with epsilon decay,
-#   random tie-breaking, and save/load.
+#   Tabular Q-learning agent over an n-dimensional discrete state,
+#   with epsilon-greedy selection, epsilon decay, random tie-breaking,
+#   and terminal-aware updates. (Save/load lives in rl/trainer.py.)
 #
 #   Author(s): Lauren Linkous (LINKOUSLC@vcu.edu)
 ##--------------------------------------------------------------------\
@@ -35,11 +34,16 @@ class QAgent:
         best = np.flatnonzero(q == q.max())
         return int(self.rng.choice(best))
 
-    def update(self, state, action, reward, next_state):
+    def update(self, state, action, reward, next_state, done=False):
         """Standard Q-learning update:
         Q[s,a] += alpha * (r + gamma * max_a' Q[s',a'] - Q[s,a])
+
+        On a terminal transition (done=True) there is no future value,
+        so the target is just r. Bootstrapping from s' there would leak
+        value from whatever that bin learned on non-terminal visits.
         """
-        td_target = reward + self.gamma * np.max(self.Q[next_state])
+        future = 0.0 if done else self.gamma * np.max(self.Q[next_state])
+        td_target = reward + future
         idx = tuple(state) + (action,)
         self.Q[idx] += self.alpha * (td_target - self.Q[idx])
 

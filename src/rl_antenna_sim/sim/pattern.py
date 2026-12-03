@@ -3,16 +3,23 @@
 #   'sim/pattern.py'
 #   Measured/simulated radiation pattern loaded from a CSV of
 #   (phi, theta, gain_dBi) over a sphere — e.g. an HFSS gain export.
-#   Provides bilinear gain interpolation at any off-axis angle pair so
-#   the link budget can use a real pattern (sidelobes and all) instead
-#   of the analytic cone model. Also derives peak gain and principal-
-#   plane HPBW for display and for the fallback cone geometry.
+#   Provides gain in any 3-D direction (bilinear over the phi/theta
+#   grid) so the link budget can use the real pattern, sidelobes and
+#   asymmetry included, instead of the analytic cone. Also derives
+#   peak gain and the HPBW of the two principal cuts through the peak.
 #
-#   Angle convention (matches sim/antenna.py boresight = local +Y):
-#     The antenna's own (phi, theta) sphere is mapped so that the beam
-#     peak sits along the boresight. We index the pattern by the
-#     direction to the target expressed in the antenna's local frame,
-#     decomposed into an azimuth-like and elevation-like angle.
+#   Frames:
+#     Pattern frame : the CSV's own (x, y, z); theta from +z, phi from
+#                     +x toward +y (standard spherical, as HFSS uses).
+#     Antenna frame : sim/antenna.py local axes; panel in local XZ,
+#                     boresight along local +Y.
+#   The mapping between them is fixed so the pattern's PEAK points
+#   along the antenna boresight: first local (x, y, z) -> pattern
+#   (x, -z, y), which sends boresight to pattern +z (the natural
+#   normal of a patch modelled in the XY plane), then the minimal
+#   rotation from +z to the peak direction. For a patch whose peak is
+#   at theta ~ 0 this is nearly the identity "panel normal = +z" map;
+#   for any other pattern it still puts the main beam on boresight.
 #
 #   Author(s): Lauren Linkous (LINKOUSLC@vcu.edu)
 ##--------------------------------------------------------------------\
@@ -75,26 +82,33 @@ class RadiationPattern:
         self.peak_phi = float(self.phi[pi])
         self.peak_theta = float(self.theta[ti])
         # principal-plane HPBW around the peak
-        self.hpbw_theta = self._hpbw_along(axis="theta")
-        self.hpbw_phi = self._hpbw_along(axis="phi")
+        self._build_frame()
+        # principal-cut HPBWs in the antenna's mount frame: "theta" = the
+        # elevation cut (the plane swept by tilting), "phi" = the
+        # azimuth cut (swept by panning). Names kept for compatibility.
+        self.hpbw_theta = _contiguous_hpbw(*self.principal_cut("elevation"))
+        self.hpbw_phi = _contiguous_hpbw(*self.principal_cut("azimuth"))
         # a single representative HPBW for the fallback cone: the
         # tighter of the two principal planes (what bounds the main beam)
         self.hpbw = float(min(self.hpbw_theta, self.hpbw_phi))
 
-    def _hpbw_along(self, axis):
-        """Half-power beamwidth (deg) in a principal cut through the peak."""
-        g0 = self.peak_gain_dbi
-        ti, pi = self._peak_idx()
-        if axis == "theta":
-            ang = self.theta
-            cut = self.G[:, pi]
-        else:
-            ang = self.phi
-            cut = self.G[ti, :]
-        above = ang[cut >= g0 - 3.0]
-        if len(above) < 2:
-            return float(ang.max() - ang.min())
-        return float(above.max() - above.min())
+    def _build_frame(self):
+        """Precompute the antenna-local -> pattern-frame rotation."""
+        th, ph = np.radians(self.peak_theta), np.radians(self.peak_phi)
+        self._peak_vec = np.array([np.sin(th) * np.cos(ph),
+                                   np.sin(th) * np.sin(ph), np.cos(th)])
+        # local (x, y, z) -> pattern (x, -z, y): boresight -> +z
+        m_fix = np.array([[1.0, 0.0, 0.0],
+                          [0.0, 0.0, -1.0],
+                          [0.0, 1.0, 0.0]])
+        A = _rotation_z_to(self._peak_vec) @ m_fix
+        self._local_to_pattern = A
+        # principal-cut tangents at the peak, defined by the MOUNT so
+        # they stay meaningful when the peak sits at a pole (where the
+        # pattern's own phi direction is arbitrary):
+        #   elevation: local +Z (tilting up), azimuth: local +X (panning)
+        self._e_el = A @ np.array([0.0, 0.0, 1.0])
+        self._e_az = A @ np.array([1.0, 0.0, 0.0])
 
     def _peak_idx(self):
         ti, pi = np.unravel_index(np.argmax(self.G), self.G.shape)
@@ -117,11 +131,46 @@ class RadiationPattern:
         return self._bilinear(phi_q, theta_q)
 
     def gain_at(self, off_axis_deg):
-        """Single-angle convenience: gain at a total off-axis angle,
-        split evenly so the link budget can call it like the analytic
-        model. Uses the elevation-like plane (usually the directional
-        one). For asymmetric patterns prefer gain_at_offsets."""
-        return self.gain_at_offsets(0.0, off_axis_deg)
+        """Gain at an off-axis angle along the elevation principal cut.
+        Kept for callers that only have an angle; the link budget uses
+        gain_local() with the full 3-D direction."""
+        t = np.radians(off_axis_deg)
+        return self.gain_pattern_dir(self._peak_vec * np.cos(t) +
+                                     self._e_el * np.sin(t))
+
+    def gain_local(self, v_local):
+        """Gain (dBi) toward a direction given in the ANTENNA's local
+        frame (boresight = +Y). Any length; zero vector -> peak."""
+        return self.gain_pattern_dir(self._local_to_pattern @
+                                     np.asarray(v_local, dtype=float))
+
+    def gain_pattern_dir(self, w):
+        """Gain (dBi) toward direction w in the pattern's own frame."""
+        n = float(np.linalg.norm(w))
+        if n == 0.0:
+            return self.peak_gain_dbi
+        w = np.asarray(w, dtype=float) / n
+        theta = float(np.degrees(np.arccos(np.clip(w[2], -1.0, 1.0))))
+        phi = float(np.degrees(np.arctan2(w[1], w[0])))
+        return self._bilinear(_wrap_to(phi, self.phi), theta)
+
+    def principal_cut(self, plane, step_deg=0.5):
+        """A full great-circle cut through the beam peak, as
+        (angle_deg 0..360, gain_dbi) with angle 0 at the peak.
+
+        plane = "elevation": the plane the beam sweeps when the mount
+                tilts (positive angle = up);
+        plane = "azimuth":   the plane it sweeps when the mount pans.
+        Unlike the raw constant-theta ring (azimuth_plane()), these are
+        true principal planes even when the peak is near theta = 0."""
+        if plane not in ("elevation", "azimuth"):
+            raise ValueError(f"unknown plane {plane!r}")
+        e = self._e_el if plane == "elevation" else self._e_az
+        ang = np.arange(0.0, 360.0 + step_deg / 2, step_deg)
+        t = np.radians(ang)
+        gain = np.array([self.gain_pattern_dir(self._peak_vec * np.cos(a) +
+                                               e * np.sin(a)) for a in t])
+        return ang, gain
 
     def _bilinear(self, phi_q, theta_q):
         phi, theta, G = self.phi, self.theta, self.G
@@ -192,6 +241,52 @@ class RadiationPattern:
                 f"HPBW {self.hpbw_theta:.0f}° (el) x {self.hpbw_phi:.0f}° (az)")
 
 
+# ---------------- geometry helpers ----------------
+
+def _rotation_z_to(p):
+    """Minimal rotation matrix taking +z onto unit vector p."""
+    z = np.array([0.0, 0.0, 1.0])
+    c = float(np.dot(z, p))
+    if c > 1.0 - 1e-12:
+        return np.eye(3)
+    if c < -1.0 + 1e-12:
+        return np.diag([1.0, -1.0, -1.0])   # 180 deg about x
+    axis = np.cross(z, p)
+    s = float(np.linalg.norm(axis))
+    k = axis / s
+    K = np.array([[0.0, -k[2], k[1]],
+                  [k[2], 0.0, -k[0]],
+                  [-k[1], k[0], 0.0]])
+    return np.eye(3) + s * K + (1.0 - c) * (K @ K)
+
+
+def _contiguous_hpbw(ang, gain):
+    """Width (deg) of the contiguous region around angle 0 (the peak)
+    where gain stays within 3 dB of gain[0], with the -3 dB crossings
+    linearly interpolated. `ang` runs 0..360 on a closed great circle.
+    Returns 360 if the cut never drops 3 dB (omni in that plane)."""
+    ref = gain[0] - 3.0
+    n = len(ang) - 1                      # last sample repeats the first
+
+    def walk(direction):
+        idx = 0
+        for k in range(1, n + 1):
+            j = (direction * k) % n
+            if gain[j] < ref:
+                # interpolate between previous sample (idx) and j
+                g0, g1 = gain[idx], gain[j]
+                frac = (g0 - ref) / (g0 - g1) if g0 != g1 else 0.0
+                step = (ang[1] - ang[0])
+                return (k - 1 + frac) * step
+            idx = j
+        return None
+
+    right, left = walk(+1), walk(-1)
+    if right is None or left is None:
+        return 360.0
+    return float(min(right + left, 360.0))
+
+
 # ---------------- CSV helpers ----------------
 
 def _read_numeric_csv(path):
@@ -246,8 +341,12 @@ def _wrap_to(value, samples):
     span = hi - lo
     if span <= 0:
         return lo
-    # treat as periodic with period = span + one step (samples are
-    # endpoints of a full turn, e.g. -180..180)
-    step = (hi - lo) / (len(samples) - 1)
-    period = span + step
+    step = span / (len(samples) - 1)
+    if abs(span - 360.0) <= 1e-6 * 360.0:
+        # grid includes BOTH ends of the turn (e.g. -180 and 180, as
+        # HFSS exports do): those are the same direction, period 360
+        period = 360.0
+    else:
+        # grid covers a full turn minus one step (e.g. -180..178)
+        period = span + step
     return ((value - lo) % period) + lo

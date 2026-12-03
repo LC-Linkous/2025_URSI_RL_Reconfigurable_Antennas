@@ -8,9 +8,12 @@
 #   Author(s): Lauren Linkous (LINKOUSLC@vcu.edu)
 ##--------------------------------------------------------------------\
 
+import json
 import time
 import numpy as np
 from rl.q_agent import QAgent
+
+_AXIS = "xyz"
 
 
 class Trainer:
@@ -18,9 +21,17 @@ class Trainer:
                  epsilon_decay=0.995, max_steps=200, seed=None):
         self.env = env
         self.max_steps = max_steps
+        # always have a concrete seed so a run can be recorded and
+        # replayed; the same seed drives the agent and the env
+        if seed is None:
+            seed = int(np.random.SeedSequence().entropy % (2 ** 32))
+        self.seed = int(seed)
+        env.reseed(self.seed)
         self.rx_agent = QAgent(env.rx_ctl.state_shape, env.rx_ctl.n_actions,
                                alpha, gamma, epsilon,
-                               epsilon_decay=epsilon_decay, seed=seed)
+                               epsilon_decay=epsilon_decay, seed=self.seed)
+        # what the Q-table's states/actions mean (see matches())
+        self.signature = env.config_signature()
         self.episode = 0
         self.stop_flag = False
         # run history for export. episode_log: one row per episode.
@@ -31,12 +42,18 @@ class Trainer:
         self._step_episode_ids = []  # parallel to episode boundaries
         self.MAX_STEP_EPISODES = 50
 
-    ACTION_NAMES = ["pan-", "pan+", "tilt-", "tilt+", "hold",
-                    "move0-", "move0+", "move1-", "move1+",
-                    "move2-", "move2+"]
-
     def _action_name(self, a):
-        return self.ACTION_NAMES[a] if a < len(self.ACTION_NAMES) else str(a)
+        """Human-readable action label, e.g. 'pan+' or 'move_z-'."""
+        acts = self.env.rx_ctl.actions()
+        if not 0 <= a < len(acts):
+            return str(a)
+        kind, arg = acts[a]
+        if kind == "hold":
+            return "hold"
+        if kind == "move":
+            ax, sign = arg
+            return f"move_{_AXIS[ax]}{'+' if sign > 0 else '-'}"
+        return f"{kind}{'+' if arg > 0 else '-'}"
 
     def clear_history(self):
         self.episode_log = []
@@ -44,16 +61,23 @@ class Trainer:
         self._step_episode_ids = []
 
     def matches(self, env):
-        """True if the Q-table fits env's current state/action space.
+        """True if the Q-table fits AND means the same thing in env's
+        current configuration.
 
-        This changes with step size, movement limits, AND sensing mode,
-        so switching any of those triggers a fresh table."""
-        return (self.rx_agent.Q.shape ==
-                env.rx_ctl.state_shape + (env.rx_ctl.n_actions,))
+        Shape alone isn't enough: error and encoder sensing produce the
+        same shape but encode different quantities, and the scenario
+        changes the task. Any change in env.config_signature() therefore
+        means a fresh table."""
+        same_shape = (self.rx_agent.Q.shape ==
+                      env.rx_ctl.state_shape + (env.rx_ctl.n_actions,))
+        return same_shape and self.signature == env.config_signature()
 
     def save(self, path):
         np.savez_compressed(path, rx_Q=self.rx_agent.Q, episode=self.episode,
-                            rx_eps=self.rx_agent.epsilon)
+                            rx_eps=self.rx_agent.epsilon,
+                            signature=json.dumps(self.signature,
+                                                 sort_keys=True),
+                            seed=self.seed)
 
     def load(self, path):
         data = np.load(path)
@@ -62,6 +86,16 @@ class Trainer:
                 f"saved Q shape {data['rx_Q'].shape} doesn't match current "
                 f"config {self.rx_agent.Q.shape} (step size, movement "
                 "limits, or sensing mode differ)")
+        # files saved before signatures existed only get the shape check
+        if "signature" in data.files:
+            saved = json.loads(str(data["signature"]))
+            if saved != self.signature:
+                diff = sorted(k for k in set(saved) | set(self.signature)
+                              if saved.get(k) != self.signature.get(k))
+                raise ValueError(
+                    "saved Q-table was trained with a different "
+                    f"configuration ({', '.join(diff)} differ): "
+                    f"saved {saved}, current {self.signature}")
         self.rx_agent.Q[:] = data["rx_Q"]
         self.episode = int(data["episode"])
         self.rx_agent.epsilon = float(data["rx_eps"])
@@ -90,8 +124,10 @@ class Trainer:
                     break
                 a = self.rx_agent.choose(s, greedy=greedy)
                 s2, r, done, info = self.env.step(a)
+                # only search episodes end on link-up; track keeps going
+                terminal = bool(done) and self.env.scenario != "track"
                 if not greedy:
-                    self.rx_agent.update(s, a, r, s2)
+                    self.rx_agent.update(s, a, r, s2, done=terminal)
                 s = s2
                 steps = step + 1
                 if info.get("link_up"):

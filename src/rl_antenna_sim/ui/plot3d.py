@@ -3,8 +3,7 @@
 #   'ui/plot3d.py'
 #   Renders the two-antenna scene (panels, boresights, HPBW cones,
 #   line-of-sight) with matplotlib's Agg backend and returns base64
-#   PNGs for display in a Flet Image control. The drawing style is
-#   carried over from the original wx GUI's draw_plane/draw_cone.
+#   PNGs for display in a Flet Image control.
 #
 #   Author(s): Lauren Linkous (LINKOUSLC@vcu.edu)
 ##--------------------------------------------------------------------\
@@ -16,7 +15,7 @@ import matplotlib
 matplotlib.use("Agg")
 from matplotlib.figure import Figure
 
-# palette carried over from gui/gui_constants.py
+# palette (matches ui/app.py)
 MAIN_BACKGROUND_COLOR = "#E0E0FF"
 LINK_UP_COLOR = "#2E8B57"
 LINK_DOWN_COLOR = "#B22222"
@@ -87,9 +86,13 @@ class SceneRenderer:
         ax.set_zlabel("Z")
 
         scn = st.get("scenario", "search")
+        if scn == "track":
+            scn = f"track/{st.get('drift_mode', 'beam')} drift"
         sns = st.get("sensing", "error")
-        sns_label = "blind (encoder+signal)" if sns == "encoder" \
-            else "pointing error"
+        sns_label = {"error": "pointing error",
+                     "encoder": "blind (encoder)",
+                     "encoder_signal": "blind (encoder + signal)"
+                     }.get(sns, sns)
         head = "LINK UP" if st["link_up"] else "searching..."
         title = f"{head}    [{scn} · {sns_label}]"
         sub = (f"Pr {st['pr_dbm']:6.1f} dBm (sens {st['sensitivity_dbm']:.0f}, "

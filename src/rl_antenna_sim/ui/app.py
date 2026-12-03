@@ -1,8 +1,8 @@
 ##--------------------------------------------------------------------\
 #   Reconfigurable Antenna RL Simulator
 #   'ui/app.py'
-#   Flet front end. Mirrors the original wx layout: 3D scene on the
-#   left; RX / TX / RL settings tabs, a status log, and
+#   Flet front end: 3D scene on the left; Experiment / RX Node /
+#   TX Node / Patterns / RL Options tabs, a status log, and
 #   Start / Stop / Clear buttons on the right.
 #   Targets flet >= 0.85 (new Tabs/TabBar/TabBarView architecture).
 #
@@ -15,12 +15,13 @@ import flet as ft
 from sim.antenna import Antenna
 from sim.environment import AlignmentEnv
 from sim.pattern import RadiationPattern
+from sim.validation import validate_node, validate_rl, validate_experiment
 from rl.trainer import Trainer
 from ui.plot3d import SceneRenderer
 from ui.polar import render_pattern_base64, render_cone_placeholder_base64
 
-SIDEBAR_COLOR = "#D8BFD8"          # Thistle, from gui_constants.py
-MAIN_BACKGROUND_COLOR = "#E0E0FF"  # from gui_constants.py
+SIDEBAR_COLOR = "#D8BFD8"          # thistle
+MAIN_BACKGROUND_COLOR = "#E0E0FF"  # pale lavender
 TEXT_COLOR = "#2A0A4A"             # very dark purple, readable on lavender
 
 
@@ -43,9 +44,14 @@ def _hdr(text, size=None):
 class NodeSettingsTab(ft.Column):
     """Position / orientation / beam / limit / RF fields for one antenna."""
 
-    def __init__(self, title, antenna, on_apply, rf_field="tx_power"):
+    def __init__(self, title, antenna, on_apply, rf_field="tx_power",
+                 is_busy=None, other=None):
         self.antenna = antenna
+        self.other = other          # the other node, for overlap checks
         self._on_apply = on_apply
+        # callable -> True while training runs; edits are refused then
+        # because the worker thread is stepping these same objects
+        self._is_busy = is_busy or (lambda: False)
         self._rf_field = rf_field
         a = antenna
         self.f_x = _num_field("x", a.base_position[0])
@@ -53,7 +59,7 @@ class NodeSettingsTab(ft.Column):
         self.f_z = _num_field("z", a.base_position[2])
         self.f_pan = _num_field("pan°", a.pan)
         self.f_tilt = _num_field("tilt°", a.tilt)
-        self.f_hpbw = _num_field("HPBW°", a.hpbw)
+        self.f_hpbw = _num_field("HPBW° (cone)", a.cone_hpbw)
         self.f_pan_lo = _num_field("pan min", a.pan_limits[0])
         self.f_pan_hi = _num_field("pan max", a.pan_limits[1])
         self.f_tilt_lo = _num_field("tilt min", a.tilt_limits[0])
@@ -89,26 +95,43 @@ class NodeSettingsTab(ft.Column):
 
     def _apply(self, e=None):
         a = self.antenna
-        try:
-            a.set_base_position(float(self.f_x.value),
-                                float(self.f_y.value),
-                                float(self.f_z.value))
-            a.pan = float(self.f_pan.value)
-            a.tilt = float(self.f_tilt.value)
-            a.hpbw = float(self.f_hpbw.value)
-            a.pan_limits = (float(self.f_pan_lo.value), float(self.f_pan_hi.value))
-            a.tilt_limits = (float(self.f_tilt_lo.value), float(self.f_tilt_hi.value))
-            a.linear_limits = (abs(float(self.f_lin_x.value)),
-                               abs(float(self.f_lin_y.value)),
-                               abs(float(self.f_lin_z.value)))
-            if self._rf_field == "tx_power":
-                a.tx_power_dbm = float(self.f_rf.value)
-            else:
-                a.sensitivity_dbm = float(self.f_rf.value)
-        except ValueError:
-            self._on_apply(f"{a.name}: invalid number in settings", error=True)
+        if self._is_busy():
+            self._on_apply(f"{a.name}: stop the run before changing "
+                           "node settings", error=True)
             return
-        self._on_apply(f"{a.name} settings applied")
+        # parse and validate everything first, then commit, so a bad
+        # field can't leave the node half-updated
+        fields = dict(x=self.f_x, y=self.f_y, z=self.f_z,
+                      pan=self.f_pan, tilt=self.f_tilt, hpbw=self.f_hpbw,
+                      pan_min=self.f_pan_lo, pan_max=self.f_pan_hi,
+                      tilt_min=self.f_tilt_lo, tilt_max=self.f_tilt_hi,
+                      lin_x=self.f_lin_x, lin_y=self.f_lin_y,
+                      lin_z=self.f_lin_z, rf=self.f_rf)
+        v = {}
+        for key, field in fields.items():
+            try:
+                v[key] = float(field.value)
+            except (TypeError, ValueError):
+                self._on_apply(f"{a.name}: '{field.label}' is not a number",
+                               error=True)
+                return
+        problems = validate_node(v, self.other)
+        if problems:
+            self._on_apply(f"{a.name}: " + "; ".join(problems), error=True)
+            return
+        a.set_base_position(v["x"], v["y"], v["z"])
+        a.pan, a.tilt = v["pan"], v["tilt"]
+        a.cone_hpbw = v["hpbw"]
+        a.pan_limits = (v["pan_min"], v["pan_max"])
+        a.tilt_limits = (v["tilt_min"], v["tilt_max"])
+        a.linear_limits = (v["lin_x"], v["lin_y"], v["lin_z"])
+        if self._rf_field == "tx_power":
+            a.tx_power_dbm = v["rf"]
+        else:
+            a.sensitivity_dbm = v["rf"]
+        note = (" (cone HPBW is used after the pattern is reverted)"
+                if a.pattern is not None else "")
+        self._on_apply(f"{a.name} settings applied{note}")
 
 
 class RLSettingsTab(ft.Column):
@@ -175,9 +198,13 @@ class RLSettingsTab(ft.Column):
 
     def _apply(self, e=None):
         try:
-            self.values()
+            v = self.values()
         except ValueError:
             self._on_apply("RL: invalid number in settings", error=True)
+            return
+        problems = validate_rl(v)
+        if problems:
+            self._on_apply("RL: " + "; ".join(problems), error=True)
             return
         self._on_apply("RL settings applied")
 
@@ -194,8 +221,9 @@ class ExperimentTab(ft.Column):
     """Chooses which experiment runs: scenario, what the RX can sense,
     and how the TX behaves."""
 
-    def __init__(self, on_apply):
+    def __init__(self, on_apply, is_busy=None):
         self._on_apply = on_apply
+        self._is_busy = is_busy or (lambda: False)
         self.dd_scenario = _dropdown(
             "Scenario", "search",
             [("search", "Search — TX fixed, RX must find it"),
@@ -203,11 +231,17 @@ class ExperimentTab(ft.Column):
         self.dd_sensing = _dropdown(
             "RX sensing", "error",
             [("error", "Pointing error — RX knows the bearing (fast)"),
-             ("encoder", "Encoder + signal — RX discovers it blind")])
+             ("encoder", "Encoder only — RX discovers it blind"),
+             ("encoder_signal",
+              "Encoder + signal — blind, sees link margin")])
         self.dd_tx = _dropdown(
             "TX aim", "true",
             [("true", "TX points straight at RX"),
              ("misaim", "TX fixed, slightly off (tighter alignment)")])
+        self.dd_drift_mode = _dropdown(
+            "Track drift", "beam",
+            [("beam", "Beam — TX rotates in place (hold alignment)"),
+             ("position", "Position — TX moves around RX (re-point)")])
         self.f_drift_period = _num_field("drift every N steps", 30, width=150)
         self.f_drift_deg = _num_field("drift size (deg)", 6, width=150)
         super().__init__(
@@ -217,9 +251,11 @@ class ExperimentTab(ft.Column):
                 self.dd_sensing,
                 self.dd_tx,
                 _hdr("Track drift (track scenario only)"),
+                self.dd_drift_mode,
                 ft.Row([self.f_drift_period, self.f_drift_deg]),
-                ft.Text("Changing scenario, sensing, or step size starts a "
-                        "fresh Q-table.", size=11, color=TEXT_COLOR),
+                ft.Text("Changing scenario, sensing, drift type, or step "
+                        "size starts a fresh Q-table.", size=11,
+                        color=TEXT_COLOR),
                 ft.Row([ft.Button(content="Apply", on_click=self._apply)],
                        alignment=ft.MainAxisAlignment.END),
             ],
@@ -232,15 +268,24 @@ class ExperimentTab(ft.Column):
             scenario=self.dd_scenario.value,
             sensing=self.dd_sensing.value,
             tx_points_at_rx=(self.dd_tx.value == "true"),
+            drift_mode=self.dd_drift_mode.value,
             drift_period=int(self.f_drift_period.value),
             drift_deg=float(self.f_drift_deg.value),
         )
 
     def _apply(self, e=None):
+        if self._is_busy():
+            self._on_apply("Experiment: stop the run before changing the "
+                           "experiment", error=True)
+            return
         try:
-            self.values()
+            v = self.values()
         except ValueError:
             self._on_apply("Experiment: invalid number", error=True)
+            return
+        problems = validate_experiment(v)
+        if problems:
+            self._on_apply("Experiment: " + "; ".join(problems), error=True)
             return
         self._on_apply("Experiment settings applied")
 
@@ -323,6 +368,15 @@ class App:
         self.trainer = None
         self.running = False
         self._loop = None
+        # settings captured at the last Start (used by Export run)
+        self.run_settings = None
+        # epsilon field value last pushed into the agent (see
+        # _ensure_trainer); lets an edited epsilon take effect
+        self._eps_field = None
+        # RX sensitivity before any pattern auto-calibrated it, so
+        # reverting both nodes to the cone can restore it
+        self._sens_before_patterns = None
+        self._clear_pending = False
 
         # --- left: 3D scene ---
         self.renderer = SceneRenderer(self.env)
@@ -331,11 +385,15 @@ class App:
                             width=760, height=560, fit=ft.BoxFit.CONTAIN)
 
         # --- right: tabs, status log, buttons ---
-        self.tab_exp = ExperimentTab(self.on_experiment_applied)
+        busy = lambda: self.running
+        self.tab_exp = ExperimentTab(self.on_experiment_applied,
+                                     is_busy=busy)
         self.tab_rx = NodeSettingsTab("RX Node", self.rx, self.on_node_applied,
-                                      rf_field="sensitivity")
+                                      rf_field="sensitivity", is_busy=busy,
+                                      other=self.tx)
         self.tab_tx = NodeSettingsTab("TX Node", self.tx, self.on_node_applied,
-                                      rf_field="tx_power")
+                                      rf_field="tx_power", is_busy=busy,
+                                      other=self.rx)
         self.tab_pat = PatternsTab(self.tx, self.rx,
                                    on_load=self.on_load_pattern,
                                    on_clear=self.on_clear_pattern)
@@ -447,6 +505,15 @@ class App:
     def log_applied(self, msg, error=False):
         self.log(msg, error=error)
 
+    def _refuse_if_running(self, what):
+        """Log and return True if a run is active. Changing the env or
+        the Q-table from the UI thread while the worker steps it is a
+        race (e.g. unlocking an axis changes n_actions mid-episode)."""
+        if self.running:
+            self.log(f"Stop the run before {what}.", error=True)
+            return True
+        return False
+
     # ---------------- pattern handlers ----------------
 
     def _node(self, key):
@@ -475,6 +542,8 @@ class App:
 
     def on_load_pattern(self, key):
         """Open the native picker (async) and load the chosen CSV."""
+        if self._refuse_if_running("loading a pattern"):
+            return
         self._loop = self.page.loop
 
         async def _pick():
@@ -490,7 +559,12 @@ class App:
                 self.log(f"{key.upper()} pattern load failed: {ex}",
                          error=True)
                 return
+            if self.running:   # a run may have started while picking
+                self.log("Run started — pattern not applied.", error=True)
+                return
             ant = self._node(key)
+            if self._sens_before_patterns is None:
+                self._sens_before_patterns = self.rx.sensitivity_dbm
             ant.set_pattern(pat)
             self.log(f"{key.upper()} pattern loaded — {pat.summary()}")
             # a real pattern's gain level rarely matches the default
@@ -514,12 +588,27 @@ class App:
         self.page.run_task(_pick)
 
     def on_clear_pattern(self, key):
+        if self._refuse_if_running("reverting a pattern"):
+            return
         ant = self._node(key)
         if ant.pattern is None:
             self.log(f"{key.upper()} already using the ideal cone.")
             return
         ant.set_pattern(None)
         self.log(f"{key.upper()} reverted to the ideal cone.")
+        # undo the sensitivity auto-calibration that loading did, or the
+        # cone link keeps a pattern-sized margin and becomes trivial
+        if self.tx.pattern is None and self.rx.pattern is None:
+            if self._sens_before_patterns is not None:
+                self.rx.sensitivity_dbm = self._sens_before_patterns
+                self._sens_before_patterns = None
+                self.log(f"RX sensitivity restored to "
+                         f"{self.rx.sensitivity_dbm} dBm")
+        else:
+            sens, best = self.env.auto_calibrate_sensitivity()
+            self.log(f"RX sensitivity re-calibrated to {sens} dBm "
+                     f"(best-aligned Pr {best:.1f} dBm)")
+        self.tab_rx.f_rf.value = str(self.rx.sensitivity_dbm)
         if self.trainer is not None:
             self.trainer = None
             self.log("Pattern changed — Q-table will reset on next Start.")
@@ -545,6 +634,7 @@ class App:
         self.env.tx_points_at_rx = ev["tx_points_at_rx"]
         self.env.drift_period = ev["drift_period"]
         self.env.drift_deg = ev["drift_deg"]
+        self.env.drift_mode = ev["drift_mode"]
         # a config change may invalidate the current Q-table
         if self.trainer is not None and not self.trainer.matches(self.env):
             self.trainer = None
@@ -552,15 +642,35 @@ class App:
         self.env.reset()
         self.refresh_plot()
 
-    Q_PATH = "q_tables.npz"
+    Q_PATH = "q_tables.npz"     # default file name offered in dialogs
 
     def on_save_q(self, e=None):
         if self.trainer is None:
             self.log("Nothing to save yet — train first.", error=True)
             return
-        self.trainer.save(self.Q_PATH)
-        self.log(f"Q-tables saved to {self.Q_PATH} "
-                 f"(episode {self.trainer.episode})")
+        self._loop = self.page.loop
+
+        async def _save():
+            try:
+                path = await self.file_picker.save_file(
+                    dialog_title="Save Q-table", file_name=self.Q_PATH,
+                    allowed_extensions=["npz"])
+                if not path:
+                    return
+                if not path.lower().endswith(".npz"):
+                    path += ".npz"   # np.savez would append it anyway
+                try:
+                    self.trainer.save(path)
+                except OSError as ex:
+                    self.log(f"Save failed: {ex}", error=True)
+                    return
+                self.log(f"Q-table saved to {path} "
+                         f"(episode {self.trainer.episode})")
+            finally:
+                if not self.running:
+                    self._loop = None
+
+        self.page.run_task(_save)
 
     def on_export_run(self, e=None):
         from rl.export import export_run
@@ -582,17 +692,37 @@ class App:
                  f"learning_curve.png, final_scene.png)")
 
     def on_load_q(self, e=None):
-        import os
-        if not os.path.exists(self.Q_PATH):
-            self.log(f"No saved Q-tables found at {self.Q_PATH}", error=True)
+        if self._refuse_if_running("loading a Q-table"):
             return
+        self._loop = self.page.loop
+
+        async def _pick():
+            try:
+                files = await self.file_picker.pick_files(
+                    dialog_title="Load Q-table", allowed_extensions=["npz"],
+                    allow_multiple=False)
+                if not files:
+                    return
+                if self.running:
+                    self.log("Run started — Q-table not loaded.", error=True)
+                    return
+                self.load_q_from(files[0].path)
+            finally:
+                if not self.running:
+                    self._loop = None
+
+        self.page.run_task(_pick)
+
+    def load_q_from(self, path):
+        """Load a saved Q-table into a trainer for the current settings."""
         try:
             v = self.tab_rl.values()
             self._ensure_trainer(v)
-            self.trainer.load(self.Q_PATH)
-            self.log(f"Q-tables loaded (episode {self.trainer.episode}, "
+            self.trainer.load(path)
+            self.log(f"Q-table loaded from {path} "
+                     f"(episode {self.trainer.episode}, "
                      f"ε={self.trainer.rx_agent.epsilon:.3f})")
-        except (ValueError, KeyError) as ex:
+        except (ValueError, KeyError, OSError) as ex:
             self.log(f"Load failed: {ex}", error=True)
 
     def _ensure_trainer(self, v):
@@ -604,6 +734,7 @@ class App:
         self.env.tx_points_at_rx = ev["tx_points_at_rx"]
         self.env.drift_period = ev["drift_period"]
         self.env.drift_deg = ev["drift_deg"]
+        self.env.drift_mode = ev["drift_mode"]
         self.env.set_step_deg(v["step_deg"])
         self.env.set_lin_step(v["lin_step"])
         self.env.link.freq_ghz = v["freq_ghz"]
@@ -616,11 +747,20 @@ class App:
                                    gamma=v["gamma"], epsilon=v["epsilon"],
                                    epsilon_decay=v["epsilon_decay"],
                                    max_steps=v["max_steps"])
+            self._eps_field = v["epsilon"]
+            self.log(f"New Q-table {self.trainer.rx_agent.Q.shape}, "
+                     f"seed {self.trainer.seed}")
         else:
             self.trainer.max_steps = v["max_steps"]
             ag = self.trainer.rx_agent
             ag.alpha, ag.gamma = v["alpha"], v["gamma"]
             ag.epsilon_decay = v["epsilon_decay"]
+            # the agent's epsilon decays during training; only override
+            # it when the user has actually edited the field
+            if v["epsilon"] != self._eps_field:
+                ag.epsilon = v["epsilon"]
+                self._eps_field = v["epsilon"]
+                self.log(f"Exploration reset to ε={ag.epsilon:.3f}")
 
     def refresh_plot(self, episode=None, step=None):
         eps = self.trainer.rx_agent.epsilon if self.trainer else None
@@ -638,10 +778,17 @@ class App:
             return
         try:
             v = self.tab_rl.values()
+            ev = self.tab_exp.values()
         except ValueError:
-            self.log("RL settings contain an invalid number", error=True)
+            self.log("Settings contain an invalid number", error=True)
+            return
+        problems = validate_rl(v) + validate_experiment(ev)
+        if problems:
+            self.log("Can't start: " + "; ".join(problems), error=True)
             return
         self._ensure_trainer(v)
+        # what this run actually used, for Export run
+        self.run_settings = {"rl": dict(v), "exp": self.tab_exp.values()}
         mode = "greedy demo" if v["greedy"] else "training"
         self.log(f"Starting {mode}: {v['episodes']} episodes ...")
         self.running = True
@@ -676,6 +823,9 @@ class App:
             self.btn_start.disabled = False
             self.btn_stop.disabled = True
             self._flush_buttons()
+            if self._clear_pending:
+                self._clear_pending = False
+                self._do_clear()
             self.refresh_plot()
             self._loop = None
 
@@ -692,13 +842,23 @@ class App:
         self.log("Stopping ...")
 
     def on_clear(self, e=None):
-        self.on_stop(e)
-        if self.trainer:
-            self.trainer.reset_learning()
-        self.env.reset()
-        self.status.controls.clear()
-        self.log("Cleared: Q-table reset, RX orientation re-randomized.")
+        if self.running:
+            # resetting the Q-table while the worker is mid-update is a
+            # race; stop first and let the worker run the clear on exit
+            self._clear_pending = True
+            self.on_stop(e)
+            return
+        self._do_clear()
         self.refresh_plot()
+
+    def _do_clear(self):
+        # drop the trainer entirely so the next Start rebuilds it from
+        # the current settings (including epsilon and a fresh seed)
+        self.trainer = None
+        self.run_settings = None
+        self.env.reset()
+        self._ui(self.status.controls.clear)
+        self.log("Cleared: Q-table reset, RX orientation re-randomized.")
 
 
 def run(page: ft.Page):

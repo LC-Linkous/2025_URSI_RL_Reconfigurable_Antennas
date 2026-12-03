@@ -43,7 +43,8 @@ class _RLStub:
 class _ExpStub:
     def values(self):
         return dict(scenario="search", sensing="error",
-                    tx_points_at_rx=True, drift_period=30, drift_deg=6.0)
+                    tx_points_at_rx=True, drift_mode="beam",
+                    drift_period=30, drift_deg=6.0)
 
 
 class _AppStub:
@@ -78,3 +79,19 @@ def test_export_refuses_when_empty(env, trainer_factory, tmp_path):
     import pytest
     with pytest.raises(ValueError):
         export_run(app, base_dir=str(tmp_path))
+
+
+def test_export_uses_settings_from_start(env, trainer_factory, tmp_path):
+    # fields edited after the run must not rewrite the run's provenance
+    tr = trainer_factory(env, episodes=5)
+    app = _AppStub(env, tr)
+    started = _RLStub().values()
+    app.run_settings = {"rl": started, "exp": _ExpStub().values()}
+    edited = dict(started, alpha=0.99)
+    app.tab_rl.values = lambda: edited
+    folder = export_run(app, base_dir=str(tmp_path))
+    cfg = json.load(open(os.path.join(folder, "run_config.json")))
+    assert cfg["hyperparameters"]["alpha"] == 0.3
+    assert cfg["settings_source"] == "last Start"
+    assert cfg["training"]["seed"] == tr.seed
+    assert cfg["training"]["q_table_signature"]["sensing"] == "error"

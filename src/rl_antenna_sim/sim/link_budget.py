@@ -2,8 +2,8 @@
 #   Reconfigurable Antenna RL Simulator
 #   'sim/link_budget.py'
 #   RF link budget: Friis free-space path loss plus a Gaussian
-#   (parabolic-in-dB) beam rolloff derived from each antenna's HPBW.
-#   Replaces the purely geometric alignment test with received power.
+#   (parabolic-in-dB) beam rolloff derived from each antenna's HPBW,
+#   or a loaded radiation pattern when one is attached.
 #
 #   Author(s): Lauren Linkous (LINKOUSLC@vcu.edu)
 ##--------------------------------------------------------------------\
@@ -46,15 +46,30 @@ def gain_at(hpbw_deg, off_axis_deg, floor_db=30.0):
 
 
 def antenna_gain(antenna, off_axis_deg):
-    """Gain (dBi) toward a direction `off_axis_deg` from boresight.
+    """Gain (dBi) at an off-axis angle from boresight.
 
-    Uses the antenna's measured/simulated RadiationPattern if one is
-    attached (real sidelobes and back-lobes), otherwise falls back to
-    the analytic cone model from this antenna's HPBW.
+    Angle-only, so for a loaded pattern this follows the elevation
+    principal cut. The link budget uses antenna_gain_toward(), which
+    sees the pattern's full 3-D shape.
     """
     if antenna.pattern is not None:
         return antenna.pattern.gain_at(off_axis_deg)
     return gain_at(antenna.hpbw, off_axis_deg)
+
+
+def antenna_gain_toward(antenna, target_pos):
+    """Gain (dBi) of `antenna` toward the point `target_pos`.
+
+    With a loaded pattern the direction is expressed in the antenna's
+    local frame and looked up in 3-D, so a pattern that is wider in one
+    plane than the other (or has asymmetric sidelobes) gives different
+    gains for the same off-axis angle in different directions. Without
+    a pattern the analytic cone depends only on the off-axis angle.
+    """
+    if antenna.pattern is not None:
+        v = np.asarray(target_pos, dtype=float) - antenna.position
+        return antenna.pattern.gain_local(antenna.rotation().T @ v)
+    return gain_at(antenna.hpbw, antenna.pointing_error_to(target_pos))
 
 
 class LinkBudget:
@@ -72,13 +87,13 @@ class LinkBudget:
     def received_power_dbm(self, tx, rx):
         """Pr = Pt + Gt(theta_t) + Gr(theta_r) - FSPL(d).
 
-        tx/rx are Antenna objects; theta_t / theta_r are each node's
-        pointing error toward the other node. Gain comes from each
-        node's measured pattern if present, else the analytic cone.
+        tx/rx are Antenna objects. Each gain is that node's gain toward
+        the other node: from its loaded pattern (full 3-D lookup) if
+        present, else the analytic cone at its pointing error.
         """
         d = float(np.linalg.norm(rx.position - tx.position))
-        gt = antenna_gain(tx, tx.pointing_error_to(rx.position))
-        gr = antenna_gain(rx, rx.pointing_error_to(tx.position))
+        gt = antenna_gain_toward(tx, rx.position)
+        gr = antenna_gain_toward(rx, tx.position)
         return tx.tx_power_dbm + gt + gr - self.fspl_db(d)
 
     def budget(self, tx, rx):
@@ -86,8 +101,8 @@ class LinkBudget:
         d = float(np.linalg.norm(rx.position - tx.position))
         et = tx.pointing_error_to(rx.position)
         er = rx.pointing_error_to(tx.position)
-        gt = antenna_gain(tx, et)
-        gr = antenna_gain(rx, er)
+        gt = antenna_gain_toward(tx, rx.position)
+        gr = antenna_gain_toward(rx, tx.position)
         fspl = self.fspl_db(d)
         pr = tx.tx_power_dbm + gt + gr - fspl
         return {
