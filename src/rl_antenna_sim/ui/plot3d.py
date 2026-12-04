@@ -60,7 +60,7 @@ class SceneRenderer:
                          color=cone_color, alpha=0.25)
         self.ax.text(p[0], p[1], p[2] + 1.5, ant.name, fontsize=9)
 
-    def render_base64(self, episode=None, step=None, epsilon=None):
+    def render_png(self, episode=None, step=None, epsilon=None):
         env = self.env
         ax = self.ax
         ax.clear()
@@ -111,4 +111,9 @@ class SceneRenderer:
         buf = io.BytesIO()
         self.figure.savefig(buf, format="png",
                             facecolor=self.figure.get_facecolor())
-        return base64.b64encode(buf.getvalue()).decode("ascii")
+        return buf.getvalue()
+
+    def render_base64(self, episode=None, step=None, epsilon=None):
+        """As render_png(), base64-encoded (used by the run export)."""
+        png = self.render_png(episode=episode, step=step, epsilon=epsilon)
+        return base64.b64encode(png).decode("ascii")

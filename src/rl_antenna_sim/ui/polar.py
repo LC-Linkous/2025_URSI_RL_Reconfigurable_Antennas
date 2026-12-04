@@ -51,9 +51,9 @@ def _auto_depth(gain_dbi, peak, default=DEPTH_DB):
     return default
 
 
-def render_pattern_base64(pattern, name, color="tab:blue",
-                          width_px=640, height_px=320, dpi=100,
-                          auto_zoom=True):
+def render_pattern_png(pattern, name, color="tab:blue",
+                       width_px=640, height_px=320, dpi=100,
+                       auto_zoom=True):
     """Two principal great-circle cuts through the beam peak
     (elevation, azimuth), with 0° at the peak, matching the cone
     placeholder's orientation."""
@@ -73,11 +73,11 @@ def render_pattern_base64(pattern, name, color="tab:blue",
                 f"{name} azimuth plane{az_note}\nHPBW {pattern.hpbw_phi:.0f}°",
                 color, depth_db=az_depth)
     fig.suptitle(f"{name}: peak {peak:.1f} dBi", fontsize=10)
-    return _fig_to_b64(fig)
+    return _fig_to_png(fig)
 
 
-def render_cone_placeholder_base64(name, hpbw, color="tab:blue",
-                                   width_px=640, height_px=320, dpi=100):
+def render_cone_placeholder_png(name, hpbw, color="tab:blue",
+                                width_px=640, height_px=320, dpi=100):
     """When a node has no measured pattern, show the ideal cone as a
     pair of polar wedges so the panel always has something to display."""
     fig = Figure(figsize=(width_px / dpi, height_px / dpi), dpi=dpi,
@@ -93,10 +93,22 @@ def render_cone_placeholder_base64(name, hpbw, color="tab:blue",
     _polar_axis(fig, 122, ang, g, peak,
                 f"{name} azimuth (ideal)\nHPBW {hpbw:.0f}°", color)
     fig.suptitle(f"{name}: ideal cone (no pattern loaded)", fontsize=10)
-    return _fig_to_b64(fig)
+    return _fig_to_png(fig)
 
 
-def _fig_to_b64(fig):
+def render_pattern_base64(pattern, name, **kw):
+    """render_pattern_png(), base64-encoded."""
+    return base64.b64encode(render_pattern_png(pattern, name, **kw)
+                            ).decode("ascii")
+
+
+def render_cone_placeholder_base64(name, hpbw, **kw):
+    """render_cone_placeholder_png(), base64-encoded."""
+    return base64.b64encode(render_cone_placeholder_png(name, hpbw, **kw)
+                            ).decode("ascii")
+
+
+def _fig_to_png(fig):
     buf = io.BytesIO()
     fig.savefig(buf, format="png", facecolor=fig.get_facecolor())
-    return base64.b64encode(buf.getvalue()).decode("ascii")
+    return buf.getvalue()

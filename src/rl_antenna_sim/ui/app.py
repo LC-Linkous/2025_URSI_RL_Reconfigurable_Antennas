@@ -9,6 +9,7 @@
 #   Author(s): Lauren Linkous (LINKOUSLC@vcu.edu)
 ##--------------------------------------------------------------------\
 
+import threading
 import time
 import flet as ft
 
@@ -18,7 +19,7 @@ from sim.pattern import RadiationPattern
 from sim.validation import validate_node, validate_rl, validate_experiment
 from rl.trainer import Trainer
 from ui.plot3d import SceneRenderer
-from ui.polar import render_pattern_base64, render_cone_placeholder_base64
+from ui.polar import render_pattern_png, render_cone_placeholder_png
 
 SIDEBAR_COLOR = "#D8BFD8"          # thistle
 MAIN_BACKGROUND_COLOR = "#E0E0FF"  # pale lavender
@@ -32,6 +33,18 @@ def _num_field(label, value, width=105):
         text_style=ft.TextStyle(color=TEXT_COLOR),
         label_style=ft.TextStyle(color=TEXT_COLOR),
     )
+
+
+def _frame_image(png, width, height):
+    """An Image for frames that get replaced over and over.
+
+    gapless_playback keeps the previous picture on screen until the new
+    one has decoded; without it Flutter clears the image for a moment
+    on every source change, which shows up as a blink on each redraw.
+    The source is raw PNG bytes (sent as binary) rather than a base64
+    data URL, so each frame is smaller and skips a text decode."""
+    return ft.Image(src=png, width=width, height=height,
+                    fit=ft.BoxFit.CONTAIN, gapless_playback=True)
 
 
 def _hdr(text, size=None):
@@ -305,14 +318,12 @@ class PatternsTab(ft.Column):
         # polar preview images, seeded with each node's current cone so
         # they always have a src (flet 0.85 requires it); the App
         # refreshes them on load/clear
-        tx0 = render_cone_placeholder_base64("TX", tx.hpbw, color="tab:blue",
-                                             width_px=560, height_px=290)
-        rx0 = render_cone_placeholder_base64("RX", rx.hpbw, color="tab:orange",
-                                             width_px=560, height_px=290)
-        self.tx_img = ft.Image(src=f"data:image/png;base64,{tx0}",
-                               width=440, height=230, fit=ft.BoxFit.CONTAIN)
-        self.rx_img = ft.Image(src=f"data:image/png;base64,{rx0}",
-                               width=440, height=230, fit=ft.BoxFit.CONTAIN)
+        tx0 = render_cone_placeholder_png("TX", tx.hpbw, color="tab:blue",
+                                          width_px=560, height_px=290)
+        rx0 = render_cone_placeholder_png("RX", rx.hpbw, color="tab:orange",
+                                          width_px=560, height_px=290)
+        self.tx_img = _frame_image(tx0, 440, 230)
+        self.rx_img = _frame_image(rx0, 440, 230)
         super().__init__(
             controls=[
                 _hdr("Radiation patterns"),
@@ -380,9 +391,10 @@ class App:
 
         # --- left: 3D scene ---
         self.renderer = SceneRenderer(self.env)
-        first_frame = self.renderer.render_base64()
-        self.img = ft.Image(src=f"data:image/png;base64,{first_frame}",
-                            width=760, height=560, fit=ft.BoxFit.CONTAIN)
+        self.img = _frame_image(self.renderer.render_png(), 760, 560)
+        # latest scene frame not yet shown (see refresh_plot)
+        self._frame_lock = threading.Lock()
+        self._pending_frame = None
 
         # --- right: tabs, status log, buttons ---
         busy = lambda: self.running
@@ -521,23 +533,30 @@ class App:
 
     def refresh_pattern_previews(self):
         """Update both polar preview images in the Patterns tab."""
+        # render first (slow matplotlib work), then swap the images in
+        # one quick UI update
+        updates = []
+        for key, img, status, color, name in (
+                ("tx", self.tab_pat.tx_img, self.tab_pat.tx_status,
+                 "tab:blue", "TX"),
+                ("rx", self.tab_pat.rx_img, self.tab_pat.rx_status,
+                 "tab:orange", "RX")):
+            ant = self._node(key)
+            if ant.pattern is not None:
+                png = render_pattern_png(ant.pattern, name, color=color,
+                                         width_px=560, height_px=290)
+                text = f"{name}: {ant.pattern.summary()}"
+            else:
+                png = render_cone_placeholder_png(
+                    name, ant.hpbw, color=color,
+                    width_px=560, height_px=290)
+                text = f"{name}: ideal cone (HPBW {ant.hpbw:.0f}°)"
+            updates.append((img, png, status, text))
+
         def _do():
-            for key, img, status, color, name in (
-                    ("tx", self.tab_pat.tx_img, self.tab_pat.tx_status,
-                     "tab:blue", "TX"),
-                    ("rx", self.tab_pat.rx_img, self.tab_pat.rx_status,
-                     "tab:orange", "RX")):
-                ant = self._node(key)
-                if ant.pattern is not None:
-                    b64 = render_pattern_base64(ant.pattern, name, color=color,
-                                                width_px=560, height_px=290)
-                    status.value = f"{name}: {ant.pattern.summary()}"
-                else:
-                    b64 = render_cone_placeholder_base64(
-                        name, ant.hpbw, color=color,
-                        width_px=560, height_px=290)
-                    status.value = f"{name}: ideal cone (HPBW {ant.hpbw:.0f}°)"
-                img.src = f"data:image/png;base64,{b64}"
+            for img, png, status, text in updates:
+                img.src = png
+                status.value = text
         self._ui(_do)
 
     def on_load_pattern(self, key):
@@ -763,13 +782,26 @@ class App:
                 self.log(f"Exploration reset to ε={ag.epsilon:.3f}")
 
     def refresh_plot(self, episode=None, step=None):
-        eps = self.trainer.rx_agent.epsilon if self.trainer else None
-        b64 = self.renderer.render_base64(episode=episode, step=step,
-                                          epsilon=eps)
+        """Render the scene and show it.
 
-        def _set():
-            self.img.src = f"data:image/png;base64,{b64}"
-        self._ui(_set)
+        Called from the training thread. If the UI hasn't shown the
+        previous frame yet, the new one simply replaces it, so frames
+        never queue up behind a slow window: the screen always jumps to
+        the latest state instead of replaying a backlog."""
+        eps = self.trainer.rx_agent.epsilon if self.trainer else None
+        png = self.renderer.render_png(episode=episode, step=step,
+                                       epsilon=eps)
+        with self._frame_lock:
+            already_scheduled = self._pending_frame is not None
+            self._pending_frame = png
+        if not already_scheduled:
+            self._ui(self._show_pending_frame)
+
+    def _show_pending_frame(self):
+        with self._frame_lock:
+            png, self._pending_frame = self._pending_frame, None
+        if png is not None:
+            self.img.src = png
 
     # ---------------- button handlers ----------------
 
