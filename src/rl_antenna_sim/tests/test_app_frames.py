@@ -56,3 +56,63 @@ def test_frames_coalesce_while_ui_is_busy(app):
     # once shown, the next frame schedules a new callback
     app.refresh_plot(episode=1, step=4)
     assert len(queued) == 2
+
+
+# ---------------- closing the window mid-run ----------------
+
+def _run_in_thread(app, v):
+    import threading
+    errors = []
+
+    def worker():
+        try:
+            app._run_loop(v)
+        except Exception as ex:          # what used to escape on close
+            errors.append(ex)
+
+    t = threading.Thread(target=worker)
+    t.start()
+    t.join(60)
+    assert not t.is_alive(), "training thread did not exit"
+    return errors
+
+
+def _start(app, episodes=200):
+    v = dict(app.tab_rl.values(), episodes=episodes, delay_s=0.0,
+             render_every=1)
+    app._ensure_trainer(v)
+    app.running = True
+    return v
+
+
+def test_closed_event_loop_ends_run_quietly(app):
+    # closing the window closes the page's event loop while the
+    # training thread keeps posting frames to it
+    import asyncio
+    loop = asyncio.new_event_loop()
+    loop.close()
+    app._loop = loop
+    v = _start(app)
+    assert _run_in_thread(app, v) == []
+    assert app._closed
+    assert app.trainer.episode < v["episodes"]     # stopped early
+    assert app.running is False
+
+
+def test_disconnect_stops_training(app):
+    queued = []
+    app._ui = queued.append                # loop alive, just not running
+    v = _start(app)
+    app.trainer.run = (lambda *a, **k:
+                       (app._on_page_gone(), None)[1])  # close mid-run
+    assert _run_in_thread(app, v) == []
+    assert app._closed and app.trainer.stop_flag
+
+
+def test_nothing_sent_after_close(app):
+    app._shutdown()
+    before = app.img.src
+    app.refresh_plot(episode=1, step=1)
+    app.log("late message")
+    assert app.img.src is before
+    assert app._pending_frame is None

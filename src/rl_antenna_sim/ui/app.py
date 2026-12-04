@@ -388,6 +388,10 @@ class App:
         # reverting both nodes to the cone can restore it
         self._sens_before_patterns = None
         self._clear_pending = False
+        # set once the window/session is gone; after that nothing may be
+        # sent to the page (its event loop may already be closed)
+        self._closed = False
+        page.on_disconnect = self._on_page_gone
 
         # --- left: 3D scene ---
         self.renderer = SceneRenderer(self.env)
@@ -488,6 +492,8 @@ class App:
         unsent until a real UI event forced a sync. Marshalling onto the
         loop with call_soon_threadsafe sets that context correctly.
         """
+        if self._closed:
+            return
         loop = getattr(self, "_loop", None)
         if loop is None:
             # main thread (button handlers, construction): run inline
@@ -499,9 +505,32 @@ class App:
             return
 
         def _do():
+            if self._closed:
+                return
             fn()
-            self.page.update()
-        loop.call_soon_threadsafe(_do)
+            try:
+                self.page.update()
+            except RuntimeError:
+                # session torn down between scheduling and running
+                self._shutdown()
+
+        try:
+            loop.call_soon_threadsafe(_do)
+        except RuntimeError:
+            # "Event loop is closed": the window was closed while the
+            # training thread was still running. Not an error; stop.
+            self._shutdown()
+
+    def _on_page_gone(self, e=None):
+        """Window closed / client disconnected."""
+        self._shutdown()
+
+    def _shutdown(self):
+        """Stop sending to the page and end any training run quietly.
+        The worker sees the stop flag at its next step and exits."""
+        self._closed = True
+        if self.trainer:
+            self.trainer.stop()
 
     def log(self, text, error=False):
         ts = time.strftime("%H:%M:%S")
@@ -788,6 +817,8 @@ class App:
         previous frame yet, the new one simply replaces it, so frames
         never queue up behind a slow window: the screen always jumps to
         the latest state instead of replaying a backlog."""
+        if self._closed:
+            return              # nobody to show it to
         eps = self.trainer.rx_agent.epsilon if self.trainer else None
         png = self.renderer.render_png(episode=episode, step=step,
                                        epsilon=eps)
@@ -834,6 +865,13 @@ class App:
 
     def _run_loop(self, v):
         def on_step(ep, st):
+            if self._closed:
+                # window gone. Re-assert the stop here rather than rely
+                # on _shutdown() alone: Trainer.run() clears stop_flag
+                # when it starts, so a close that lands just before the
+                # run begins would otherwise be forgotten.
+                self.trainer.stop()
+                return
             self.refresh_plot(episode=ep, step=st)
             if v["delay_s"] > 0:
                 time.sleep(v["delay_s"])
