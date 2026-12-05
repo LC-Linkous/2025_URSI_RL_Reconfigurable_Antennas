@@ -233,8 +233,8 @@ training.
 
 ## Next
 
-Part 5 (planned) replaces the ideal cone with a real antenna pattern loaded
-from a CSV file.
+In [Part 5](05-real-antenna-patterns.md) you replace the ideal cone with a real
+antenna pattern loaded from a CSV file.
 
 For the details behind this part, see
 [the link budget](../../src/README.md#link-budget) and

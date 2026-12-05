@@ -1034,7 +1034,8 @@ class App:
                          f"{steps} steps (ε={eps:.3f})")
             else:
                 tag = "link up" if success else "no link"
-                self.log(f"Episode {ep}: {tag} in {steps} steps "
+                unit = "step" if steps == 1 else "steps"
+                self.log(f"Episode {ep}: {tag} in {steps} {unit} "
                          f"(ε={eps:.3f})")
 
         try:

@@ -200,7 +200,7 @@ data buttons.
 | **step (deg)** | 5 | Pan/tilt increment per action (0–90°); also sets the angular state-bin size. |
 | **move step (m)** | 1.0 | Linear movement increment per action (when a node axis is unlocked). |
 | **max steps/ep** | 250 | Step cap per episode. |
-| **episodes** | 400 | Episodes per Start. (The encoder modes want ~2000 for a fully reliable greedy policy, and measured patterns more; raise this.) |
+| **episodes** | 400 | Episodes per Start. (The encoder modes want ~2000 for a fully reliable greedy policy.) |
 | **seed (optional)** | blank | Blank: each new Q-table gets a random seed (logged). A whole number (0 to 2³²−1) makes the run repeatable: same settings + same seed = identical results, in the GUI or headless. Changing it starts a new Q-table. |
 | **draw every N** | 4 | Render the scene every N steps (lower = smoother, slower). |
 | **delay (ms)** | 30 | Pause between rendered frames, to slow the animation for viewing. |
@@ -470,9 +470,20 @@ direction for the same off-axis angle: 30° up gives 0.9 dBi and 30° down 3.2 d
 default sensitivity, loading one **auto-calibrates** the RX sensitivity to the
 **calibration margin** (default 6 dB, set in the Patterns tab) below the
 best-aligned received power, and warns if even perfect alignment can't close
-the link. Measured patterns are harder to learn than the analytic cone:
-with the sample pattern on both nodes, the same episode count reaches a lower
-success rate, so raise **episodes**.
+the link.
+
+**Patterns and the reward.** A real pattern can mislead the learner. The
+pointing-error reward includes the change in the RX's own gain toward the TX,
+and the sample pattern has bumps of several dB behind the antenna, more than
+the pointing-error shaping for a step. With `sample_pattern.csv` on both nodes
+(5 seeds), the trained RX closes the link in 75% of greedy demo episodes
+(pointing error, 400 episodes) and 69% blind (2000 episodes), against 100%
+with the cone; nearly all failures end 114–172° off, parked on a bump. Training
+longer doesn't help. In a code experiment, dropping the own-gain term from the
+pointing-error reward raised this to 98.5% and left the cone unchanged. A
+larger calibration margin (12 dB: 89%; 20 dB: 99% in ~4 steps) hides the trap
+by letting the link close almost everywhere. A smooth pattern with no bumps
+trains like the cone. See tutorial Part 5.
 
 ## Exporting a run
 

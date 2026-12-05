@@ -249,7 +249,7 @@ These are current behaviors worth knowing when interpreting results.
 
 - **Encoder-mode policies are tied to one geometry.** In both encoder modes the learned table maps the RX's absolute pose to actions, so moving either node's home position requires retraining.
 - **Pattern orientation is fixed by convention.** The pattern's +z is taken as the panel normal and rotated onto the peak; there is no setting for a pattern exported with the panel in a different plane, or rolled about the boresight.
-- **Real patterns take longer to learn.** With `sample_pattern.csv` on both nodes, the same number of episodes reaches a lower success rate than with the analytic beam; increase **episodes** when using measured patterns.
+- **A real pattern can trap the learning RX.** The reward pays for rises in the RX's own gain, and behind a real antenna the pattern has bumps worth several dB. With `sample_pattern.csv`, the trained RX parks on one in about a quarter of demo episodes (75% success with pointing error, 69% blind, against 100% with the cone; 5 seeds), and training longer doesn't help. A larger calibration margin hides it by letting the link close almost everywhere. Smooth patterns train as well as the cone. See [tutorial Part 5](docs/tutorials/05-real-antenna-patterns.md).
 
 ## Roadmap
 

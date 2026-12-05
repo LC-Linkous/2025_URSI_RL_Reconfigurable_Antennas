@@ -14,7 +14,7 @@ through them in order the first time.
 | 2 | [Going blind](02-going-blind.md) | train from received power alone, map what the RX learned, and see where it breaks | Ready |
 | 3 | [Tracking a moving transmitter](03-tracking.md) | keep a link while the TX drifts, and see what each sensing mode needs to follow it | Ready |
 | 4 | [The link budget](04-link-budget.md) | work the margin out by hand, and see what distance, power, frequency, sensitivity and beamwidth do to it | Ready |
-| 5 | Real antenna patterns | load a CSV pattern, read the polar cuts, and compare with the analytic cone | Planned |
+| 5 | [Real antenna patterns](05-real-antenna-patterns.md) | load a CSV pattern, see where the link closes, and why a real beam can trap the learning RX | Ready |
 | 6 | Experiments you can reproduce | use seeds, Save/Load Q and exports to run and analyze a small sweep | Planned |
 | 7 | Extending the simulator | add a reward term or a sensing mode (for developers) | Planned |
 

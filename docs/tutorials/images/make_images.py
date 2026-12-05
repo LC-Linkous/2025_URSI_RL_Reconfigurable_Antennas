@@ -497,9 +497,119 @@ def part4():
     print("wrote 04-beamwidth-tradeoff.png")
 
 
+# ---------------- Part 5 ----------------
+
+SAMPLE_CSV = os.path.join(SIM, "tests", "data", "sample_pattern.csv")
+
+
+def load_sample(app, key):
+    """What Load TX/RX CSV does with the chosen file."""
+    with open(SAMPLE_CSV, "rb") as f:
+        app.load_pattern_from(key, f.read(), "sample_pattern.csv")
+
+
+def margin_grid(app, pan_span, tilt_span, step=1.0):
+    """Margin (dB) with the TX aimed and the RX off by each pan/tilt."""
+    import numpy as np
+    env = app.env
+    env.reset()
+    p0, t0 = env.rx_ctl._required_angles()
+    pans = np.arange(-pan_span, pan_span + step / 2, step)
+    tilts = np.arange(-tilt_span, tilt_span + step / 2, step)
+    M = np.empty((len(tilts), len(pans)))
+    for i, dt in enumerate(tilts):
+        for j, dp in enumerate(pans):
+            env.rx.pan, env.rx.tilt = p0 + dp, t0 + dt
+            M[i, j] = env.received_power_dbm() - env.rx.sensitivity_dbm
+    return pans, tilts, M
+
+
+def part5():
+    import numpy as np
+    from ui.polar import render_pattern_png
+
+    cone, pat = make_app(), make_app()
+    load_sample(pat, "tx")
+    load_sample(pat, "rx")
+    b = pat.env.best_aligned_budget(include_tx_offset=True)
+    print("\nfor the Part 5 text:")
+    print(f"  both patterns: Gt {b['tx_gain_dbi']:.2f}, Gr "
+          f"{b['rx_gain_dbi']:.2f}, Pr {b['pr_dbm']:.2f}, sensitivity "
+          f"{pat.rx.sensitivity_dbm}, margin {b['margin_db']:+.2f}")
+    print("  pattern:", pat.rx.pattern.summary(), "peak at theta/phi",
+          pat.rx.pattern.peak_theta, pat.rx.pattern.peak_phi)
+
+    # what the Patterns tab shows after loading the RX pattern
+    save("05-polar-sample.png", render_pattern_png(
+        pat.rx.pattern, "RX", color="tab:orange", width_px=640,
+        height_px=330))
+
+    # where the link is up, around the TX direction (tilt is limited
+    # to +-45 deg, so tilt offsets past that can't happen in training)
+    fig, axes = plt.subplots(1, 2, figsize=(10, 3.6), sharey=True)
+    for ax, (label, app) in zip(axes, (("15° cone", cone),
+                                        ("sample pattern", pat))):
+        pans, tilts, M = margin_grid(app, 90, 40)
+        im = ax.imshow(M, origin="lower", aspect="auto", cmap="RdYlGn",
+                       vmin=-12, vmax=12,
+                       extent=[pans[0], pans[-1], tilts[0], tilts[-1]])
+        ax.contour(pans, tilts, M, levels=[0], colors="black")
+        up = M >= 0
+        area = int(up.sum())
+        print(f"  {label}: link up over {area} square degrees, pan "
+              f"{pans[up.any(0)].min():.0f}..{pans[up.any(0)].max():.0f}")
+        ax.set_title(f"{label}: link up inside the black line",
+                     fontsize=10)
+        ax.set_xlabel("RX pan error (deg)")
+    axes[0].set_ylabel("RX tilt error (deg)")
+    fig.colorbar(im, ax=axes, label="margin (dB)")
+    fig.savefig(os.path.join(HERE, "05-margin-map.png"), dpi=110,
+                bbox_inches="tight")
+    print("wrote 05-margin-map.png")
+
+    # all the way round in pan, tilt on target
+    fig, ax = plt.subplots(figsize=(8, 3.8))
+    for label, app, c in (("15° cone", cone, "tab:blue"),
+                          ("sample pattern", pat, "tab:orange")):
+        pans, _, M = margin_grid(app, 180, 0)
+        ax.plot(pans, M[0], color=c, label=label)
+        if app is pat:
+            back = M[0][np.abs(pans) >= 170].max()
+            print(f"  pattern margin behind (|pan| >= 170): max "
+                  f"{back:+.1f}; at -135: {M[0][pans == -135][0]:+.1f}; "
+                  f"at +165: {M[0][pans == 165][0]:+.1f}; at +-180: "
+                  f"{M[0][pans == 180][0]:+.1f}")
+    ax.axhline(0, ls="--", color="gray")
+    ax.set_xlabel("RX pan error (deg), tilt on target")
+    ax.set_ylabel("margin (dB)")
+    ax.legend()
+    fig.savefig(os.path.join(HERE, "05-margin-profile.png"), dpi=110,
+                bbox_inches="tight")
+    print("wrote 05-margin-profile.png")
+
+    # the tutorial's training run: both patterns, pointing error, seed 1
+    pat.tab_rl.f_seed.value = str(SEED)
+    v = pat.tab_rl.values()
+    pat._ensure_trainer(v)
+    tr = pat.trainer
+    tr.run(v["episodes"])
+    tr.run(5, greedy=True)
+    train = [r for r in tr.episode_log if r["mode"] == "train"]
+    demo = [r for r in tr.episode_log if r["mode"] == "greedy"]
+    print("  seed 1, patterns, pointing error, 400 episodes:")
+    print("    training success, last 100:",
+          sum(r["success"] for r in train[-100:]) / 100)
+    print("    mean steps, last 50:",
+          round(sum(r["steps"] for r in train[-50:]) / 50, 1))
+    print("    demo (steps, success, final RX error):",
+          [(r["steps"], r["success"], round(r["final_rx_error_deg"]))
+           for r in demo])
+
+
 if __name__ == "__main__":
     part0(make_app())
     p1 = part1(make_app())
     part2(make_app(), p1)
     part3()
     part4()
+    part5()

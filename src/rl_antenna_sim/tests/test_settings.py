@@ -363,3 +363,18 @@ def test_frequency_not_changed_mid_run(app):
     app.tab_rl.f_freq.value = "2.4"
     app.tab_rl._apply()
     assert app.env.link.freq_ghz == 5.8
+
+
+def test_search_log_singular_step(app):
+    v = dict(app.tab_rl.values(), episodes=1, greedy=True, delay_s=0.0,
+             render_every=1000)
+    app._ensure_trainer(v)
+    app._ui = lambda fn: fn()
+
+    def fake_run(n, **kw):
+        app.trainer.episode_log.append({"link_uptime": 1.0})
+        kw["on_episode"](1, 1, True)
+        return False
+    app.trainer.run = fake_run
+    app._run_loop(v)
+    assert any("link up in 1 step (" in t for _, t in app.logs)
