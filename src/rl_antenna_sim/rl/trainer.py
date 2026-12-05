@@ -100,21 +100,22 @@ class Trainer:
             import io
             path = io.BytesIO(path)
         data = np.load(path)
+        # check the recorded settings first: they say exactly what differs
+        # (files saved before signatures existed only get the shape check)
+        if "signature" in data.files:
+            saved = json.loads(str(data["signature"]))
+            if saved != self.signature:
+                diff = [f"{k} was {saved.get(k)!r}, now "
+                        f"{self.signature.get(k)!r}"
+                        for k in sorted(set(saved) | set(self.signature))
+                        if saved.get(k) != self.signature.get(k)]
+                raise ValueError("this Q-table was trained with different "
+                                 "settings: " + "; ".join(diff))
         if data["rx_Q"].shape != self.rx_agent.Q.shape:
             raise ValueError(
                 f"saved Q shape {data['rx_Q'].shape} doesn't match current "
                 f"config {self.rx_agent.Q.shape} (step size, movement "
                 "limits, or sensing mode differ)")
-        # files saved before signatures existed only get the shape check
-        if "signature" in data.files:
-            saved = json.loads(str(data["signature"]))
-            if saved != self.signature:
-                diff = sorted(k for k in set(saved) | set(self.signature)
-                              if saved.get(k) != self.signature.get(k))
-                raise ValueError(
-                    "saved Q-table was trained with a different "
-                    f"configuration ({', '.join(diff)} differ): "
-                    f"saved {saved}, current {self.signature}")
         self.rx_agent.Q[:] = data["rx_Q"]
         self.episode = int(data["episode"])
         self.rx_agent.epsilon = float(data["rx_eps"])

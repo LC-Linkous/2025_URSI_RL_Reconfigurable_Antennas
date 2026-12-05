@@ -115,8 +115,14 @@ Two things are going on:
   stays there until the 250 steps run out.
 
 Across 5 seeds the trained RX closes the link in **75%** of demo episodes,
-against 100% with the cone. Nearly every failure (49 of 51) ends with the RX
-114–172° off target, behind the antenna. The blind RX (Encoder only, 2000 episodes) does no better: **69%**.
+against 100% with the cone. The blind RX (Encoder only, 2000 episodes) does no
+better: **69%**.
+
+Nearly all failures (49 of 51) end with the RX parked 114–172° off target.
+`05-margin-profile.png`, below, shows why: behind the antenna, the real pattern
+has bumps several dB high. The reward pays for any rise in the RX's own gain,
+and that outweighs the small reward for reducing pointing error, so the RX
+learns to climb the nearest bump and stay there.
 
 ## 4. Why: bumps behind the antenna
 
@@ -128,22 +134,26 @@ Here is the margin all the way round in pan:
 front, then ripples behind: nulls near −135° and +165°, and small local peaks,
 including straight behind at ±180°.*
 
-Now recall the reward from Part 1. Besides the bonus for closing the link and
-a small reward for reducing pointing error, it rewards any **rise in the RX's
-own gain** toward the TX. With the cone that always points the right way. With
-the pattern, each bump behind the antenna is worth several dB, more than the
-pointing-error reward for a step. So the RX learns to climb to the nearest bump
-and stay there, exactly where the failed episodes end.
+Recall the reward from Part 1. Besides the bonus for closing the link and a
+small reward for reducing pointing error, it rewards any **rise in the RX's own
+gain** toward the TX. With the cone, a rise in gain always means the RX turned
+the right way. With the pattern, each bump behind the antenna is worth several
+dB, more than the pointing-error reward for a step, so the RX climbs the
+nearest bump and stays there, exactly where the failed episodes end.
 
 The blind RX is rewarded for rises in received power, so the same bumps trap
 it too.
 
 This isn't a bug in the pattern code. A smooth pattern with no bumps trains as
-well as the cone (see "Make your own pattern" below), and taking the own-gain
-term out of the pointing-error reward fixes the sample pattern too (98.5% demo
-success over 5 seeds, in a code experiment). It's a reminder that a reward
-which looks sensible for an ideal beam can mislead a learner when the antenna
-is real.
+well as the cone (see "Make your own pattern" below). It's a reminder that a
+reward which looks sensible for an ideal beam can mislead a learner when the
+antenna is real.
+
+The simulator keeps this reward on purpose. Tuning the reward around one
+pattern's bumps would only move the problem to the next pattern; a real antenna
+calls for a learner that can get past a local maximum, which tabular Q-learning
+with a greedy policy can't. That's an open problem for more capable algorithms,
+and the sample pattern is a ready-made test case for them.
 
 ## 5. Does a bigger margin help?
 
@@ -254,8 +264,8 @@ testing for it.
 
 ## Next
 
-Part 6 (planned) shows how to run experiments you can repeat and compare:
-seeds, saved Q-tables, exports and a small sweep.
+[Part 6, Experiments you can reproduce](06-reproducible-experiments.md):
+seeds, saved Q-tables, exports and a small parameter sweep.
 
 For the details behind this part, see
 [radiation patterns](../../src/README.md#radiation-patterns) and

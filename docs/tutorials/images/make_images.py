@@ -10,7 +10,8 @@ Export run button does, and plots the export with the same pandas code
 the tutorials show.
 
 Run from anywhere:
-    python docs/tutorials/images/make_images.py
+    python docs/tutorials/images/make_images.py          # every part
+    python docs/tutorials/images/make_images.py 3 6      # just parts 3 and 6
 Needs the simulator's requirements plus pandas.
 """
 
@@ -606,10 +607,140 @@ def part5():
            for r in demo])
 
 
+# ---------------- Part 6 ----------------
+
+def tutorial_scripts(md_name):
+    """The Python blocks of a tutorial that start with '# save as: X',
+    as {X: code}. Part 6 runs them exactly as printed."""
+    import re
+    with open(os.path.join(HERE, "..", md_name)) as f:
+        text = f.read()
+    out = {}
+    for code in re.findall(r"```python\n(.*?)```", text, re.S):
+        m = re.match(r"# save as: (\S+)", code)
+        if m:
+            out[m.group(1)] = code
+    return out
+
+
+def run_script(code, workdir, replace=()):
+    """Run a tutorial script in workdir, as `python script.py` would from
+    src/rl_antenna_sim/; return what it printed."""
+    import contextlib
+    import io
+    for old, new in replace:
+        assert old in code, old
+        code = code.replace(old, new)
+    here = os.getcwd()
+    buf = io.StringIO()
+    try:
+        os.chdir(workdir)
+        with contextlib.redirect_stdout(buf):
+            exec(compile(code, "tutorial", "exec"), {"__name__": "__main__"})
+    finally:
+        os.chdir(here)
+        plt.close("all")
+    return buf.getvalue()
+
+
+def part6():
+    import shutil
+    scripts = tutorial_scripts("06-reproducible-experiments.md")
+    work = tempfile.mkdtemp()
+    exports = os.path.join(work, "exports")
+    print("\nfor the Part 6 text:")
+
+    # section 1: the same seed twice, through the GUI's own code path
+    runs = []
+    for _ in range(2):
+        app = make_app()
+        app.tab_rl.f_seed.value = "7"
+        app.tab_rl.f_episodes.value = "100"
+        v = app.tab_rl.values()
+        app._ensure_trainer(v)
+        app.run_settings = {"rl": dict(v), "exp": app.tab_exp.values()}
+        app.trainer.run(v["episodes"])
+        runs.append(export_run(app, base_dir=exports))
+        import time
+        time.sleep(1.1)                  # distinct export folder names
+    rel = [os.path.relpath(r, work).replace(os.sep, "/") for r in runs]
+    out = run_script(scripts["compare_runs.py"], work, replace=(
+        ("exports/run_20261205_151822_search_error", rel[0]),
+        ("exports/run_20261205_152040_search_error", rel[1])))
+    print("  compare_runs.py ->", out.strip())
+
+    # section 2
+    out = run_script(scripts["show_config.py"], work, replace=(
+        ("exports/run_20261205_151822_search_error", rel[0]),))
+    print("  show_config.py ->\n" + out)
+
+    # section 3: Save Q, Clear, Load Q, demo; then a mismatched load
+    app = make_app()
+    app.tab_rl.f_seed.value = str(SEED)
+    app._ensure_trainer(app.tab_rl.values())
+    app.trainer.run(400)
+    data = app.trainer.to_bytes()
+    app._do_clear()
+    msgs = []
+    orig = app.log
+    app.log = lambda t, error=False: (msgs.append(t), orig(t, error))
+    app.load_q_from(data, name="q_part1.npz")
+    app.trainer.run(5, greedy=True)
+    demo = [(r["steps"], r["success"]) for r in app.trainer.episode_log[-5:]]
+    print("  after Load Q:", msgs[-1], "| demo:", demo)
+    app.tab_exp.dd_sensing.value = "encoder"
+    app.tab_exp._apply()
+    app.load_q_from(data, name="q_part1.npz")
+    print("  mismatched load:", msgs[-1])
+
+    # section 4
+    out = run_script(scripts["run_one.py"], work)
+    print("  run_one.py ->\n" + out)
+
+    # section 5: the sweep and its analysis, exactly as printed
+    run_script(scripts["sweep.py"], work)
+    out = run_script(scripts["analyze_sweep.py"], work)
+    print("  analyze_sweep.py ->\n" + out)
+    shutil.copy(os.path.join(work, "sweep_alpha.png"),
+                os.path.join(HERE, "06-sweep-alpha.png"))
+    print("wrote 06-sweep-alpha.png")
+
+    # section 6: the epsilon-decay comparison, with sweep.py's run()
+    code = scripts["sweep.py"].split("rows = []")[0]
+    g = {"__name__": "sweep"}
+    exec(compile(code, "sweep", "exec"), g)
+    from statistics import mean
+    for decay in (0.995, 0.999):
+        def run_decay(seed, decay=decay):
+            tr = g["Trainer"](g["make_env"](), alpha=0.3, gamma=0.9,
+                              epsilon=0.3, epsilon_decay=decay,
+                              max_steps=250, seed=seed)
+            tr.run(400)
+            tr.run(20, greedy=True)
+            train = [r for r in tr.episode_log if r["mode"] == "train"]
+            demo = [r for r in tr.episode_log if r["mode"] == "greedy"]
+            return (mean(r["steps"] for r in train[-50:]),
+                    mean(r["steps"] for r in demo), tr.rx_agent.epsilon)
+        res = [run_decay(s) for s in range(1, 6)]
+        print(f"  epsilon_decay {decay}: training steps last 50 "
+              f"{mean(r[0] for r in res):.1f}, greedy demo steps "
+              f"{mean(r[1] for r in res):.1f}, final epsilon "
+              f"{res[0][2]:.3f}")
+
+
 if __name__ == "__main__":
-    part0(make_app())
-    p1 = part1(make_app())
-    part2(make_app(), p1)
-    part3()
-    part4()
-    part5()
+    wanted = set(sys.argv[1:]) or {"0", "1", "2", "3", "4", "5", "6"}
+    if "0" in wanted:
+        part0(make_app())
+    if wanted & {"1", "2"}:
+        p1 = part1(make_app())
+        if "2" in wanted:
+            part2(make_app(), p1)
+    if "3" in wanted:
+        part3()
+    if "4" in wanted:
+        part4()
+    if "5" in wanted:
+        part5()
+    if "6" in wanted:
+        part6()

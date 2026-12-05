@@ -370,7 +370,8 @@ because some changes keep the shape but change what each bin means. For
 example, shifting the tilt limits from ±45° to −30°…60° keeps 19 tilt bins but
 moves every one of them. The GUI rebuilds the table on the next **Start**
 whenever the signature changes; **Load Q** refuses a file with a different
-signature.
+signature and names each setting that differs (for example
+`sensing was 'error', now 'encoder'`).
 
 ## The calculations
 
@@ -478,12 +479,19 @@ and the sample pattern has bumps of several dB behind the antenna, more than
 the pointing-error shaping for a step. With `sample_pattern.csv` on both nodes
 (5 seeds), the trained RX closes the link in 75% of greedy demo episodes
 (pointing error, 400 episodes) and 69% blind (2000 episodes), against 100%
-with the cone; nearly all failures end 114–172° off, parked on a bump. Training
-longer doesn't help. In a code experiment, dropping the own-gain term from the
-pointing-error reward raised this to 98.5% and left the cone unchanged. A
-larger calibration margin (12 dB: 89%; 20 dB: 99% in ~4 steps) hides the trap
-by letting the link close almost everywhere. A smooth pattern with no bumps
-trains like the cone. See tutorial Part 5.
+with the cone. Nearly all failures end with the RX parked 114–172° off target.
+`docs/tutorials/images/05-margin-profile.png` shows why: behind the antenna,
+the real pattern has bumps several dB high. The reward pays for any rise in the
+RX's own gain, and that outweighs the small reward for reducing pointing error,
+so the RX learns to climb the nearest bump and stay there. Training longer
+doesn't help. A larger calibration margin (12 dB: 89%; 20 dB: 99% in ~4 steps)
+hides the trap by letting the link close almost everywhere. A smooth pattern
+with no bumps trains like the cone.
+
+The reward is deliberately left as it is: reshaping it around one pattern's
+bumps would not generalize. Escaping a local maximum like this is future work
+for more capable learning algorithms than tabular Q-learning, and the sample
+pattern is a test case for them. See tutorial Part 5.
 
 ## Exporting a run
 

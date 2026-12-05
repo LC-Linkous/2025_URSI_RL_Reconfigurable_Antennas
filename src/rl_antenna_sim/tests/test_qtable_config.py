@@ -144,3 +144,17 @@ def test_clear_stop_drops_stale_request(env, trainer_factory):
     tr.stop()
     tr.clear_stop()
     assert tr.run(2) is False and tr.episode == 2
+
+
+def test_load_message_names_each_difference(env_factory, trainer_factory,
+                                            tmp_path):
+    tr = trainer_factory(env_factory(sensing="error"), episodes=2)
+    path = str(tmp_path / "q.npz")
+    tr.save(path)
+    env2 = env_factory(sensing="encoder")
+    env2.rx.tilt_limits = (-30.0, 60.0)
+    with pytest.raises(ValueError) as e:
+        trainer_factory(env2).load(path)
+    msg = str(e.value)
+    assert "sensing was 'error', now 'encoder'" in msg
+    assert "tilt_limits was [-45.0, 45.0], now [-30.0, 60.0]" in msg
