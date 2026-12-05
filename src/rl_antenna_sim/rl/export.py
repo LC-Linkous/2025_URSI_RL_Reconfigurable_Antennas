@@ -45,6 +45,27 @@ def _write_csv(path, rows):
             w.writerow({k: _plain(v) for k, v in r.items()})
 
 
+def _constants(env, tr):
+    from sim import environment as E
+    from sim import link_budget as L
+    return {
+        "reward": {
+            "geom_shaping": env.GEOM_SHAPING,
+            "time_penalty": env.TIME_PENALTY,
+            "link_bonus": env.LINK_BONUS,
+        },
+        "track_success_uptime": (tr.TRACK_SUCCESS_UPTIME if tr else None),
+        "margin_bin_edges_db": list(E.MARGIN_EDGES_DB),
+        "n_dist_bins": E.N_DIST_BINS,
+        "epsilon_min": (tr.rx_agent.epsilon_min if tr else None),
+        "gain_model": {
+            "sidelobe_floor_db": L.SIDELOBE_FLOOR_DB,
+            "off_lobe_taper_db_per_deg": L.OFF_LOBE_TAPER_DB_PER_DEG,
+        },
+        "step_log_episodes": (tr.MAX_STEP_EPISODES if tr else None),
+    }
+
+
 def _run_config(app):
     """Assemble the provenance dict from the app's live state."""
     env = app.env
@@ -85,6 +106,8 @@ def _run_config(app):
             "scenario": ev["scenario"],
             "sensing": ev["sensing"],
             "tx_points_at_rx": ev["tx_points_at_rx"],
+            "tx_aim_offset_deg": ev.get("tx_aim_offset_deg",
+                                        env.tx_aim_offset_deg),
             "drift_mode": ev.get("drift_mode", "beam"),
             "drift_period": ev["drift_period"],
             "drift_deg": ev["drift_deg"],
@@ -97,11 +120,19 @@ def _run_config(app):
             "freq_ghz": rv["freq_ghz"],
             "max_steps": rv["max_steps"],
             "episodes_requested": rv["episodes"],
+            "seed_field": rv.get("seed"),      # None = random
         },
         "link": {
             "freq_ghz": float(env.link.freq_ghz),
         },
         "nodes": {"TX": node(env.tx), "RX": node(env.rx)},
+        "calibration": {
+            # None if sensitivity was never auto-calibrated this session
+            "margin_db": env.calibration_margin_db,
+        },
+        # fixed design values: not GUI settings, but recorded so a run
+        # can be reproduced if they are changed in code later
+        "constants": _constants(env, tr),
         "training": {
             "seed": (tr.seed if tr else None),
             "q_table_signature": (tr.signature if tr else None),

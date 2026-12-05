@@ -106,7 +106,8 @@ def test_disconnect_stops_training(app):
     app.trainer.run = (lambda *a, **k:
                        (app._on_page_gone(), None)[1])  # close mid-run
     assert _run_in_thread(app, v) == []
-    assert app._closed and app.trainer.stop_flag
+    assert app._closed
+    assert app.trainer.stop_flag      # still pending for the run to consume
 
 
 def test_nothing_sent_after_close(app):

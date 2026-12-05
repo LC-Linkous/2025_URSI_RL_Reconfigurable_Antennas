@@ -47,11 +47,29 @@ class RadiationPattern:
 
     @classmethod
     def from_csv(cls, path, source=None):
-        """Parse a 3-column CSV: phi, theta, gain(dBi). Header optional.
-        Column names containing 'phi'/'theta'/'gain' are auto-detected;
-        otherwise the first three columns are taken in order."""
-        rows = _read_numeric_csv(path)
-        phi_col, theta_col, gain_col = _identify_columns(path, rows)
+        """Parse a 3-column CSV file: phi, theta, gain(dBi). Header
+        optional. Column names containing 'phi'/'theta'/'gain' are
+        auto-detected; otherwise the first three columns are taken in
+        order."""
+        import os
+        with open(path, "r", encoding="utf-8-sig", errors="replace") as f:
+            text = f.read()
+        return cls.from_csv_text(text, source=source or
+                                 os.path.basename(path))
+
+    @classmethod
+    def from_csv_bytes(cls, data, source="pattern.csv"):
+        """As from_csv(), from the file's raw bytes (e.g. what a browser
+        file picker hands over, where there is no path)."""
+        return cls.from_csv_text(
+            data.decode("utf-8-sig", errors="replace"), source=source)
+
+    @classmethod
+    def from_csv_text(cls, text, source="pattern.csv"):
+        """As from_csv(), from the file's text."""
+        lines = text.splitlines()
+        rows = _read_numeric_csv(lines)
+        phi_col, theta_col, gain_col = _identify_columns(lines, rows)
         phi_vals = rows[:, phi_col]
         theta_vals = rows[:, theta_col]
         gain_vals = rows[:, gain_col]
@@ -71,9 +89,7 @@ class RadiationPattern:
             G[ti[t], pi[p]] = g
         if np.isnan(G).any():
             raise ValueError("CSV grid has missing (phi, theta) entries.")
-        import os
-        return cls(phi, theta, G,
-                   source=source or os.path.basename(path))
+        return cls(phi, theta, G, source=source)
 
     def _finalize(self):
         # peak and its direction
@@ -289,30 +305,30 @@ def _contiguous_hpbw(ang, gain):
 
 # ---------------- CSV helpers ----------------
 
-def _read_numeric_csv(path):
-    """Read a CSV into a float array, skipping a header row if present."""
+def _read_numeric_csv(lines):
+    """Parse CSV lines into a float array, skipping a header row if
+    present."""
     rows = []
-    with open(path, "r") as f:
-        for line in f:
-            line = line.strip().replace("\r", "")
-            if not line:
-                continue
-            parts = [p.strip() for p in line.split(",")]
-            try:
-                rows.append([float(x) for x in parts[:3]])
-            except ValueError:
-                continue  # header or non-numeric line
+    for line in lines:
+        line = line.strip().replace("\r", "")
+        if not line:
+            continue
+        parts = [p.strip() for p in line.split(",")]
+        try:
+            rows.append([float(x) for x in parts[:3]])
+        except ValueError:
+            continue  # header or non-numeric line
     if not rows:
         raise ValueError("No numeric rows found in CSV.")
     return np.asarray(rows, dtype=float)
 
 
-def _identify_columns(path, rows):
+def _identify_columns(lines, rows):
     """Return (phi_col, theta_col, gain_col). Uses header names if
     available, else assumes column order phi, theta, gain."""
     header = None
-    with open(path, "r") as f:
-        first = f.readline().strip().replace("\r", "").lower()
+    first = next((ln for ln in lines if ln.strip()), "")
+    first = first.strip().replace("\r", "").lower()
     if any(c.isalpha() for c in first):
         header = [h.strip() for h in first.split(",")]
     if header and len(header) >= 3:

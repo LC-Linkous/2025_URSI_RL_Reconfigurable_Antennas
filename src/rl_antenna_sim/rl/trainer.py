@@ -34,6 +34,7 @@ class Trainer:
         self.signature = env.config_signature()
         self.episode = 0
         self.stop_flag = False
+        self.was_stopped = False      # did the last run end via stop()?
         # run history for export. episode_log: one row per episode.
         # step_log: one row per step (heavier; capped to the most recent
         # MAX_STEP_EPISODES episodes so long runs don't grow unbounded).
@@ -41,6 +42,11 @@ class Trainer:
         self.step_log = []
         self._step_episode_ids = []  # parallel to episode boundaries
         self.MAX_STEP_EPISODES = 50
+
+    # a Track episode counts as a success if the link was up for at
+    # least this fraction of its steps (episodes.csv keeps the raw
+    # link_uptime, so other thresholds can be applied afterwards)
+    TRACK_SUCCESS_UPTIME = 0.7
 
     def _action_name(self, a):
         """Human-readable action label, e.g. 'pan+' or 'move_z-'."""
@@ -73,13 +79,26 @@ class Trainer:
         return same_shape and self.signature == env.config_signature()
 
     def save(self, path):
+        """Save to a path (np.savez adds .npz if missing) or a binary
+        file object."""
         np.savez_compressed(path, rx_Q=self.rx_agent.Q, episode=self.episode,
                             rx_eps=self.rx_agent.epsilon,
                             signature=json.dumps(self.signature,
                                                  sort_keys=True),
                             seed=self.seed)
 
+    def to_bytes(self):
+        """The .npz file contents that save() would write."""
+        import io
+        buf = io.BytesIO()
+        self.save(buf)
+        return buf.getvalue()
+
     def load(self, path):
+        """Load from a path, a binary file object, or raw .npz bytes."""
+        if isinstance(path, (bytes, bytearray)):
+            import io
+            path = io.BytesIO(path)
         data = np.load(path)
         if data["rx_Q"].shape != self.rx_agent.Q.shape:
             raise ValueError(
@@ -107,8 +126,23 @@ class Trainer:
 
         on_step(episode, step)              every `render_every` steps
         on_episode(episode, steps, success) at episode end
+
+        Returns True if the run ended early because of stop(). A stop()
+        requested before the run starts is honored (the run ends at
+        once), not discarded; the request is consumed when the run
+        ends. Callers starting a fresh run on purpose (e.g. the Start
+        button) clear stale requests first with clear_stop().
         """
-        self.stop_flag = False
+        try:
+            self._run_episodes(n_episodes, greedy, on_step, on_episode,
+                               render_every, step_delay)
+        finally:
+            self.was_stopped = self.stop_flag
+            self.stop_flag = False
+        return self.was_stopped
+
+    def _run_episodes(self, n_episodes, greedy, on_step, on_episode,
+                      render_every, step_delay):
         for _ in range(n_episodes):
             if self.stop_flag:
                 break
@@ -158,7 +192,8 @@ class Trainer:
                 # through TX drifts
             if self.env.scenario == "track":
                 # success = held the link most of the time despite drift
-                success = (linked_steps / max(steps, 1)) >= 0.7
+                success = ((linked_steps / max(steps, 1))
+                           >= self.TRACK_SUCCESS_UPTIME)
             if not greedy:
                 self.rx_agent.decay_epsilon()
             # commit episode + step history
@@ -194,7 +229,12 @@ class Trainer:
                 -self.MAX_STEP_EPISODES:]
 
     def stop(self):
+        """Ask the current (or next) run to end after its current step."""
         self.stop_flag = True
+
+    def clear_stop(self):
+        """Drop a pending stop request before deliberately starting."""
+        self.stop_flag = False
 
     def reset_learning(self):
         self.rx_agent.reset()

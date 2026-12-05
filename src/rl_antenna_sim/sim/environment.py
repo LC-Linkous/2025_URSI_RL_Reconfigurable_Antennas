@@ -217,6 +217,7 @@ class AlignmentEnv:
         self.scenario = scenario          # "search" or "track"
         self.tx_points_at_rx = tx_points_at_rx
         self.tx_misaim_deg = float(tx_misaim_deg)
+        self.calibration_margin_db = None   # set when auto-calibrated
         self.drift_period = int(drift_period)
         self.drift_deg = float(drift_deg)
         self.drift_mode = drift_mode      # "beam" or "position"
@@ -415,26 +416,55 @@ class AlignmentEnv:
 
     # ---- link status ----
 
-    def auto_calibrate_sensitivity(self, margin_db=6.0):
+    # default margin below the best-aligned power when calibrating RX
+    # sensitivity for a loaded pattern (Patterns tab can override)
+    DEFAULT_CALIBRATION_MARGIN_DB = 6.0
+
+    @property
+    def tx_aim_offset_deg(self):
+        """TX pan offset from pointing straight at the RX (0 = exact)."""
+        return 0.0 if self.tx_points_at_rx else float(self.tx_misaim_deg)
+
+    def set_tx_aim_offset(self, deg):
+        """Aim the TX `deg` degrees off the RX in pan; 0 = straight at it.
+        Takes effect at the next reset()."""
+        deg = float(deg)
+        self.tx_points_at_rx = (deg == 0.0)
+        if deg != 0.0:
+            self.tx_misaim_deg = deg
+
+    def auto_calibrate_sensitivity(self, margin_db=None):
         """Set the RX sensitivity a fixed margin below the best-aligned
         received power for the current antennas/patterns, so a freshly
         loaded pattern (which may have very different peak gain than the
         analytic cone) still yields a closeable link. Returns the new
-        sensitivity and the best-aligned Pr for display."""
+        sensitivity and the best-aligned Pr for display.
+
+        margin_db defaults to DEFAULT_CALIBRATION_MARGIN_DB; the value
+        used is kept in self.calibration_margin_db for run exports."""
+        if margin_db is None:
+            margin_db = self.DEFAULT_CALIBRATION_MARGIN_DB
+        self.calibration_margin_db = float(margin_db)
         best = self.best_aligned_power_dbm()
         self.rx.sensitivity_dbm = round(best - margin_db, 1)
         return self.rx.sensitivity_dbm, best
 
-    def best_aligned_power_dbm(self):
+    def best_aligned_power_dbm(self, include_tx_offset=False):
         """Received power with both nodes at home and pointed exactly at
-        each other (pan AND tilt). Node state is restored afterwards."""
+        each other (pan AND tilt). Node state is restored afterwards.
+
+        With include_tx_offset=True the TX keeps its configured pan
+        offset (see set_tx_aim_offset), i.e. the best the RX can do in
+        the experiment as set up. Calibration uses the default (False),
+        so the margin is always relative to perfect alignment."""
         save = (self.tx.pan, self.tx.tilt, self.rx.pan, self.rx.tilt,
                 self.tx.position.copy(), self.rx.position.copy())
         try:
             self.tx.position[:] = self.tx.base_position
             self.rx.position[:] = self.rx.base_position
             self._refresh_ranges()
-            self._aim_tx_at_rx(0.0)
+            self._aim_tx_at_rx(self.tx_aim_offset_deg
+                               if include_tx_offset else 0.0)
             self.rx.pan, self.rx.tilt = self.rx_ctl._required_angles()
             return float(self.received_power_dbm())
         finally:
@@ -445,9 +475,11 @@ class AlignmentEnv:
             self._refresh_ranges()
 
     def link_feasible(self):
-        """True if the best-aligned link can clear sensitivity at all
-        (given current geometry, powers, and patterns)."""
-        return self.best_aligned_power_dbm() >= self.rx.sensitivity_dbm
+        """True if the RX can close the link at all: the best it can do,
+        with the TX at its configured offset, clears sensitivity (given
+        current geometry, powers, and patterns)."""
+        return (self.best_aligned_power_dbm(include_tx_offset=True)
+                >= self.rx.sensitivity_dbm)
 
     def received_power_dbm(self):
         return self.link.received_power_dbm(self.tx, self.rx)

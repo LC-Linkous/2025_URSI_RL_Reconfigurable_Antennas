@@ -12,6 +12,11 @@ import numpy as np
 
 C = 299_792_458.0  # m/s
 
+# analytic-beam surrogate (see gain_at): where the parabolic main lobe
+# stops, and how fast gain keeps falling past it
+SIDELOBE_FLOOR_DB = 30.0
+OFF_LOBE_TAPER_DB_PER_DEG = 0.05
+
 
 def peak_gain_dbi(hpbw_deg):
     """Approximate boresight gain of a symmetric pencil beam.
@@ -23,7 +28,7 @@ def peak_gain_dbi(hpbw_deg):
     return 10.0 * np.log10(41253.0 / (hpbw_deg * hpbw_deg))
 
 
-def gain_at(hpbw_deg, off_axis_deg, floor_db=30.0):
+def gain_at(hpbw_deg, off_axis_deg, floor_db=SIDELOBE_FLOOR_DB):
     """Gain (dBi) at an off-axis angle.
 
     Inside the main lobe: parabolic-in-dB model -12*(theta/HPBW)^2,
@@ -42,7 +47,7 @@ def gain_at(hpbw_deg, off_axis_deg, floor_db=30.0):
         return g0 - rolloff
     # beyond the floor: continue dropping ~0.05 dB per extra degree
     extra_deg = off_axis_deg - hp * np.sqrt(floor_db / 12.0)
-    return g0 - floor_db - 0.05 * extra_deg
+    return g0 - floor_db - OFF_LOBE_TAPER_DB_PER_DEG * extra_deg
 
 
 def antenna_gain(antenna, off_axis_deg):

@@ -16,7 +16,8 @@ import flet as ft
 from sim.antenna import Antenna
 from sim.environment import AlignmentEnv
 from sim.pattern import RadiationPattern
-from sim.validation import validate_node, validate_rl, validate_experiment
+from sim.validation import (validate_node, validate_rl, validate_experiment,
+                            validate_calibration_margin)
 from rl.trainer import Trainer
 from ui.plot3d import SceneRenderer
 from ui.polar import render_pattern_png, render_cone_placeholder_png
@@ -47,6 +48,19 @@ def _frame_image(png, width, height):
                     fit=ft.BoxFit.CONTAIN, gapless_playback=True)
 
 
+def _picked_bytes(picked):
+    """Contents of a file chosen with FilePicker.pick_files(with_data=
+    True). In a browser there is no path, only the bytes; on desktop
+    some Flet versions leave bytes empty, so fall back to the path."""
+    data = getattr(picked, "bytes", None)
+    if data:
+        return bytes(data)
+    if picked.path:
+        with open(picked.path, "rb") as f:
+            return f.read()
+    raise OSError(f"couldn't read {picked.name}")
+
+
 def _hdr(text, size=None):
     """Section label / heading in the dark text color."""
     return ft.Text(text, color=TEXT_COLOR,
@@ -70,9 +84,10 @@ class NodeSettingsTab(ft.Column):
         self.f_x = _num_field("x", a.base_position[0])
         self.f_y = _num_field("y", a.base_position[1])
         self.f_z = _num_field("z", a.base_position[2])
-        self.f_pan = _num_field("pan°", a.pan)
-        self.f_tilt = _num_field("tilt°", a.tilt)
-        self.f_hpbw = _num_field("HPBW° (cone)", a.cone_hpbw)
+        # orientation is random at startup: show it to 0.1 deg
+        self.f_pan = _num_field("pan°", round(a.pan, 1))
+        self.f_tilt = _num_field("tilt°", round(a.tilt, 1))
+        self.f_hpbw = _num_field("HPBW° (cone)", a.cone_hpbw, width=130)
         self.f_pan_lo = _num_field("pan min", a.pan_limits[0])
         self.f_pan_hi = _num_field("pan max", a.pan_limits[1])
         self.f_tilt_lo = _num_field("tilt min", a.tilt_limits[0])
@@ -158,11 +173,15 @@ class RLSettingsTab(ft.Column):
         self.f_eps = _num_field("epsilon", 0.3)
         self.f_decay = _num_field("eps decay", 0.995)
         self.f_step = _num_field("step (deg)", 5)
-        self.f_lin_step = _num_field("move step (m)", 1.0)
+        # wider fields where the label would otherwise wrap into the box
+        self.f_lin_step = _num_field("move step (m)", 1.0, width=130)
         self.f_freq = _num_field("freq (GHz)", 5.8)
-        self.f_max_steps = _num_field("max steps/ep", 250)
+        self.f_max_steps = _num_field("max steps/ep", 250, width=130)
         self.f_episodes = _num_field("episodes", 400)
-        self.f_render_every = _num_field("draw every N", 4)
+        # blank = a new random seed for every new Q-table; a number makes
+        # the run repeatable (same settings + same seed = same results)
+        self.f_seed = _num_field("seed (optional)", "", width=150)
+        self.f_render_every = _num_field("draw every N", 4, width=130)
         self.f_delay = _num_field("delay (ms)", 30)
         self.sw_greedy = ft.Switch(label="Greedy demo (no learning)",
                                    value=False,
@@ -175,7 +194,7 @@ class RLSettingsTab(ft.Column):
                 _hdr("Link & motion"),
                 ft.Row([self.f_freq, self.f_step, self.f_lin_step]),
                 _hdr("Episodes"),
-                ft.Row([self.f_max_steps, self.f_episodes]),
+                ft.Row([self.f_max_steps, self.f_episodes, self.f_seed]),
                 _hdr("Visualization"),
                 ft.Row([self.f_render_every, self.f_delay]),
                 self.sw_greedy,
@@ -205,6 +224,8 @@ class RLSettingsTab(ft.Column):
             max_steps=int(self.f_max_steps.value),
             episodes=int(self.f_episodes.value),
             render_every=max(1, int(self.f_render_every.value)),
+            seed=(int(self.f_seed.value) if (self.f_seed.value or "").strip()
+                  else None),
             delay_s=max(0.0, float(self.f_delay.value)) / 1000.0,
             greedy=bool(self.sw_greedy.value),
         )
@@ -247,10 +268,10 @@ class ExperimentTab(ft.Column):
              ("encoder", "Encoder only — RX discovers it blind"),
              ("encoder_signal",
               "Encoder + signal — blind, sees link margin")])
-        self.dd_tx = _dropdown(
-            "TX aim", "true",
-            [("true", "TX points straight at RX"),
-             ("misaim", "TX fixed, slightly off (tighter alignment)")])
+        # 0 = TX points straight at the RX; a pan offset lowers the link
+        # margin so the RX has to align more precisely
+        self.f_tx_offset = _num_field("TX pan offset (deg, 0 = at RX)", 0,
+                                     width=220)
         self.dd_drift_mode = _dropdown(
             "Track drift", "beam",
             [("beam", "Beam — TX rotates in place (hold alignment)"),
@@ -262,7 +283,7 @@ class ExperimentTab(ft.Column):
                 _hdr("Experiment"),
                 self.dd_scenario,
                 self.dd_sensing,
-                self.dd_tx,
+                self.f_tx_offset,
                 _hdr("Track drift (track scenario only)"),
                 self.dd_drift_mode,
                 ft.Row([self.f_drift_period, self.f_drift_deg]),
@@ -280,7 +301,8 @@ class ExperimentTab(ft.Column):
         return dict(
             scenario=self.dd_scenario.value,
             sensing=self.dd_sensing.value,
-            tx_points_at_rx=(self.dd_tx.value == "true"),
+            tx_aim_offset_deg=float(self.f_tx_offset.value),
+            tx_points_at_rx=(float(self.f_tx_offset.value) == 0.0),
             drift_mode=self.dd_drift_mode.value,
             drift_period=int(self.f_drift_period.value),
             drift_deg=float(self.f_drift_deg.value),
@@ -308,11 +330,15 @@ class PatternsTab(ft.Column):
     RX, or revert either to the analytic cone. Shows the two principal-
     plane polar cuts for each node."""
 
-    def __init__(self, tx, rx, on_load, on_clear):
+    def __init__(self, tx, rx, on_load, on_clear, on_recalibrate=None):
         self.tx = tx
         self.rx = rx
         self._on_load = on_load     # on_load(node_key)  -> triggers picker
         self._on_clear = on_clear   # on_clear(node_key)
+        self._on_recalibrate = on_recalibrate or (lambda: None)
+        self.f_cal_margin = _num_field(
+            "calibration margin (dB)",
+            AlignmentEnv.DEFAULT_CALIBRATION_MARGIN_DB, width=200)
         self.tx_status = ft.Text("TX: ideal cone", size=12, color=TEXT_COLOR)
         self.rx_status = ft.Text("RX: ideal cone", size=12, color=TEXT_COLOR)
         # polar preview images, seeded with each node's current cone so
@@ -331,6 +357,12 @@ class PatternsTab(ft.Column):
                         "sphere (e.g. an HFSS export). Without one, the "
                         "node uses the ideal cone.", size=11,
                         color=TEXT_COLOR),
+                ft.Text("Loading a pattern sets RX sensitivity this many dB "
+                        "below the best-aligned received power. Larger = "
+                        "easier link.", size=11, color=TEXT_COLOR),
+                ft.Row([self.f_cal_margin,
+                        ft.Button(content="Recalibrate now",
+                                  on_click=lambda e: self._on_recalibrate())]),
                 _hdr("TX"),
                 ft.Row([ft.Button(content="Load TX CSV",
                                   on_click=lambda e: self._on_load("tx")),
@@ -394,6 +426,9 @@ class App:
         page.on_disconnect = self._on_page_gone
 
         # --- left: 3D scene ---
+        # start from a real episode start (TX aimed, RX at a random
+        # orientation) so the first frame matches what training sees
+        self.env.reset()
         self.renderer = SceneRenderer(self.env)
         self.img = _frame_image(self.renderer.render_png(), 760, 560)
         # latest scene frame not yet shown (see refresh_plot)
@@ -412,7 +447,8 @@ class App:
                                       other=self.rx)
         self.tab_pat = PatternsTab(self.tx, self.rx,
                                    on_load=self.on_load_pattern,
-                                   on_clear=self.on_clear_pattern)
+                                   on_clear=self.on_clear_pattern,
+                                   on_recalibrate=self.on_recalibrate)
         self.tab_rl = RLSettingsTab(self.log_applied,
                                     on_save_q=self.on_save_q,
                                     on_load_q=self.on_load_q,
@@ -595,45 +631,81 @@ class App:
         self._loop = self.page.loop
 
         async def _pick():
-            files = await self.file_picker.pick_files(
-                dialog_title=f"Choose {key.upper()} pattern CSV",
-                allowed_extensions=["csv"], allow_multiple=False)
-            if not files:
-                return
-            path = files[0].path
             try:
-                pat = RadiationPattern.from_csv(path)
-            except (ValueError, OSError) as ex:
-                self.log(f"{key.upper()} pattern load failed: {ex}",
-                         error=True)
-                return
-            if self.running:   # a run may have started while picking
-                self.log("Run started — pattern not applied.", error=True)
-                return
-            ant = self._node(key)
-            if self._sens_before_patterns is None:
-                self._sens_before_patterns = self.rx.sensitivity_dbm
-            ant.set_pattern(pat)
-            self.log(f"{key.upper()} pattern loaded — {pat.summary()}")
-            # a real pattern's gain level rarely matches the default
-            # sensitivity; recalibrate so the link can still close
-            sens, best = self.env.auto_calibrate_sensitivity()
-            self.tab_rx.f_rf.value = str(sens)
-            self.log(f"RX sensitivity auto-set to {sens} dBm "
-                     f"(best-aligned Pr {best:.1f} dBm)")
-            if not self.env.link_feasible():
-                self.log("Warning: link still infeasible with this pattern — "
-                         "check geometry / TX power.", error=True)
-            # pattern changes the gain landscape → existing Q-table stale
-            if self.trainer is not None:
-                self.trainer = None
-                self.log("Pattern changed — Q-table will reset on next Start.")
-            self.env.reset()
-            self.refresh_pattern_previews()
-            self.refresh_plot()
-            self._loop = None
+                files = await self.file_picker.pick_files(
+                    dialog_title=f"Choose {key.upper()} pattern CSV",
+                    allowed_extensions=["csv"], allow_multiple=False,
+                    with_data=True)
+                if not files:
+                    return
+                if self.running:   # a run may have started while picking
+                    self.log("Run started — pattern not applied.",
+                             error=True)
+                    return
+                try:
+                    data = _picked_bytes(files[0])
+                except OSError as ex:
+                    self.log(f"{key.upper()} pattern load failed: {ex}",
+                             error=True)
+                    return
+                self.load_pattern_from(key, data, files[0].name)
+            finally:
+                if not self.running:
+                    self._loop = None
 
         self.page.run_task(_pick)
+
+    def load_pattern_from(self, key, data, name):
+        """Apply a pattern CSV (raw bytes) to node `key` ("tx"/"rx")."""
+        try:
+            pat = RadiationPattern.from_csv_bytes(data, source=name)
+        except ValueError as ex:
+            self.log(f"{key.upper()} pattern load failed: {ex}", error=True)
+            return
+        ant = self._node(key)
+        if self._sens_before_patterns is None:
+            self._sens_before_patterns = self.rx.sensitivity_dbm
+        ant.set_pattern(pat)
+        self.log(f"{key.upper()} pattern loaded — {pat.summary()}")
+        # a real pattern's gain level rarely matches the default
+        # sensitivity; recalibrate so the link can still close
+        if self._calibrate("auto-set") and not self.env.link_feasible():
+            self.log("Warning: link still infeasible with this pattern — "
+                     "check geometry / TX power.", error=True)
+        # pattern changes the gain landscape → existing Q-table stale
+        if self.trainer is not None:
+            self.trainer = None
+            self.log("Pattern changed — Q-table will reset on next Start.")
+        self.env.reset()
+        self.refresh_pattern_previews()
+        self.refresh_plot()
+
+    def _calibrate(self, verb):
+        """Set RX sensitivity the Patterns-tab margin below the best-
+        aligned power. Returns False (sensitivity unchanged) if the
+        margin field is invalid."""
+        try:
+            margin = float(self.tab_pat.f_cal_margin.value)
+        except (TypeError, ValueError):
+            margin = float("nan")
+        problems = validate_calibration_margin(margin)
+        if problems:
+            self.log("RX sensitivity not changed: " + "; ".join(problems),
+                     error=True)
+            return False
+        sens, best = self.env.auto_calibrate_sensitivity(margin)
+        self.tab_rx.f_rf.value = str(sens)
+        self.log(f"RX sensitivity {verb} to {sens} dBm ({margin:g} dB "
+                 f"below best-aligned Pr {best:.1f} dBm)")
+        return True
+
+    def on_recalibrate(self, e=None):
+        """Recalibrate RX sensitivity with the current margin, for the
+        antennas as they are now (patterns or cones)."""
+        if self._refuse_if_running("recalibrating"):
+            return
+        if self._calibrate("re-calibrated"):
+            self.refresh_plot()
 
     def on_clear_pattern(self, key):
         if self._refuse_if_running("reverting a pattern"):
@@ -653,9 +725,7 @@ class App:
                 self.log(f"RX sensitivity restored to "
                          f"{self.rx.sensitivity_dbm} dBm")
         else:
-            sens, best = self.env.auto_calibrate_sensitivity()
-            self.log(f"RX sensitivity re-calibrated to {sens} dBm "
-                     f"(best-aligned Pr {best:.1f} dBm)")
+            self._calibrate("re-calibrated")
         self.tab_rx.f_rf.value = str(self.rx.sensitivity_dbm)
         if self.trainer is not None:
             self.trainer = None
@@ -679,7 +749,7 @@ class App:
         ev = self.tab_exp.values()
         self.env.scenario = ev["scenario"]
         self.env.set_sensing(ev["sensing"])
-        self.env.tx_points_at_rx = ev["tx_points_at_rx"]
+        self.env.set_tx_aim_offset(ev["tx_aim_offset_deg"])
         self.env.drift_period = ev["drift_period"]
         self.env.drift_deg = ev["drift_deg"]
         self.env.drift_mode = ev["drift_mode"]
@@ -700,15 +770,23 @@ class App:
 
         async def _save():
             try:
+                data = self.trainer.to_bytes()
+                # src_bytes is required in a browser (it becomes the
+                # download). On desktop, newer Flet writes it to the
+                # chosen path itself and 0.85 only returns the path, so
+                # we also write it there; same bytes either way.
                 path = await self.file_picker.save_file(
                     dialog_title="Save Q-table", file_name=self.Q_PATH,
-                    allowed_extensions=["npz"])
-                if not path:
+                    allowed_extensions=["npz"], src_bytes=data)
+                if self.page.web:
+                    self.log(f"Q-table downloaded as {path or self.Q_PATH} "
+                             f"(episode {self.trainer.episode})")
                     return
-                if not path.lower().endswith(".npz"):
-                    path += ".npz"   # np.savez would append it anyway
+                if not path:
+                    return              # dialog cancelled
                 try:
-                    self.trainer.save(path)
+                    with open(path, "wb") as f:
+                        f.write(data)
                 except OSError as ex:
                     self.log(f"Save failed: {ex}", error=True)
                     return
@@ -748,26 +826,33 @@ class App:
             try:
                 files = await self.file_picker.pick_files(
                     dialog_title="Load Q-table", allowed_extensions=["npz"],
-                    allow_multiple=False)
+                    allow_multiple=False, with_data=True)
                 if not files:
                     return
                 if self.running:
                     self.log("Run started — Q-table not loaded.", error=True)
                     return
-                self.load_q_from(files[0].path)
+                try:
+                    data = _picked_bytes(files[0])
+                except OSError as ex:
+                    self.log(f"Load failed: {ex}", error=True)
+                    return
+                self.load_q_from(data, name=files[0].name)
             finally:
                 if not self.running:
                     self._loop = None
 
         self.page.run_task(_pick)
 
-    def load_q_from(self, path):
-        """Load a saved Q-table into a trainer for the current settings."""
+    def load_q_from(self, source, name=None):
+        """Load a saved Q-table (path or raw .npz bytes) into a trainer
+        for the current settings."""
+        name = name or source
         try:
             v = self.tab_rl.values()
             self._ensure_trainer(v)
-            self.trainer.load(path)
-            self.log(f"Q-table loaded from {path} "
+            self.trainer.load(source)
+            self.log(f"Q-table loaded from {name} "
                      f"(episode {self.trainer.episode}, "
                      f"ε={self.trainer.rx_agent.epsilon:.3f})")
         except (ValueError, KeyError, OSError) as ex:
@@ -779,7 +864,7 @@ class App:
         ev = self.tab_exp.values()
         self.env.scenario = ev["scenario"]
         self.env.set_sensing(ev["sensing"])
-        self.env.tx_points_at_rx = ev["tx_points_at_rx"]
+        self.env.set_tx_aim_offset(ev["tx_aim_offset_deg"])
         self.env.drift_period = ev["drift_period"]
         self.env.drift_deg = ev["drift_deg"]
         self.env.drift_mode = ev["drift_mode"]
@@ -790,11 +875,17 @@ class App:
         if self.trainer is not None and not self.trainer.matches(self.env):
             self.log("State/action space changed — Q-table reset.")
             self.trainer = None
+        seed = v.get("seed")
+        if (self.trainer is not None and seed is not None
+                and seed != self.trainer.seed):
+            # the seed only means something from the start of a table
+            self.log(f"Seed changed to {seed} — new Q-table.")
+            self.trainer = None
         if self.trainer is None:
             self.trainer = Trainer(self.env, alpha=v["alpha"],
                                    gamma=v["gamma"], epsilon=v["epsilon"],
                                    epsilon_decay=v["epsilon_decay"],
-                                   max_steps=v["max_steps"])
+                                   max_steps=v["max_steps"], seed=seed)
             self._eps_field = v["epsilon"]
             self.log(f"New Q-table {self.trainer.rx_agent.Q.shape}, "
                      f"seed {self.trainer.seed}")
@@ -850,6 +941,13 @@ class App:
             self.log("Can't start: " + "; ".join(problems), error=True)
             return
         self._ensure_trainer(v)
+        if not self.env.link_feasible():
+            best = self.env.best_aligned_power_dbm(include_tx_offset=True)
+            self.log(f"Warning: the link can't close even with the RX "
+                     f"perfectly aligned (best Pr {best:.1f} dBm < "
+                     f"sensitivity {self.rx.sensitivity_dbm:.1f} dBm). "
+                     "Reduce the TX pan offset or distance, or raise TX "
+                     "power / lower sensitivity.", error=True)
         # what this run actually used, for Export run
         self.run_settings = {"rl": dict(v), "exp": self.tab_exp.values()}
         mode = "greedy demo" if v["greedy"] else "training"
@@ -861,33 +959,33 @@ class App:
         # capture the page's event loop so the worker thread can marshal
         # UI updates back onto it (see _ui)
         self._loop = self.page.loop
+        # a deliberate Start: drop any stale stop request (e.g. a Stop
+        # click that landed just as the previous run finished)
+        self.trainer.clear_stop()
         self.page.run_thread(self._run_loop, v)
 
     def _run_loop(self, v):
         def on_step(ep, st):
             if self._closed:
-                # window gone. Re-assert the stop here rather than rely
-                # on _shutdown() alone: Trainer.run() clears stop_flag
-                # when it starts, so a close that lands just before the
-                # run begins would otherwise be forgotten.
-                self.trainer.stop()
-                return
+                return          # window gone; _shutdown() asked to stop
             self.refresh_plot(episode=ep, step=st)
             if v["delay_s"] > 0:
                 time.sleep(v["delay_s"])
 
         def on_episode(ep, steps, success):
             tag = "link up" if success else "no link"
-            if success or ep % 10 == 0:
+            # a demo is short and every episode matters, so log them all;
+            # in training, log successes and every 10th episode
+            if v["greedy"] or success or ep % 10 == 0:
                 self.log(f"Episode {ep}: {tag} in {steps} steps "
                          f"(ε={self.trainer.rx_agent.epsilon:.3f})")
 
         try:
-            self.trainer.run(v["episodes"], greedy=v["greedy"],
-                             on_step=on_step, on_episode=on_episode,
-                             render_every=v["render_every"])
-            self.log("Run complete." if not self.trainer.stop_flag
-                     else "Stopped.")
+            stopped = self.trainer.run(v["episodes"], greedy=v["greedy"],
+                                       on_step=on_step,
+                                       on_episode=on_episode,
+                                       render_every=v["render_every"])
+            self.log("Stopped." if stopped else "Run complete.")
         finally:
             self.running = False
             self.btn_start.disabled = False

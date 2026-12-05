@@ -119,3 +119,9 @@ def sample_pattern():
     if not os.path.exists(SAMPLE_PATTERN_CSV):
         pytest.skip("tests/data/sample_pattern.csv not present")
     return RadiationPattern.from_csv(SAMPLE_PATTERN_CSV)
+
+
+@pytest.fixture
+def sample_pattern_csv():
+    """Path to the real sample pattern CSV under tests/data/."""
+    return SAMPLE_PATTERN_CSV

@@ -93,14 +93,27 @@ def validate_rl(v):
         p.append("draw every N must be ≥ 1")
     if v["delay_s"] < 0:
         p.append("delay must be ≥ 0")
+    seed = v.get("seed")
+    if seed is not None and not 0 <= seed < 2 ** 32:
+        p.append("seed must be blank or a whole number from 0 to 4294967295")
     return p
 
 
 def validate_experiment(v):
     """Experiment tab values as returned by ExperimentTab.values()."""
     p = []
+    off = v.get("tx_aim_offset_deg", 0.0)
+    if not math.isfinite(off) or not -90.0 <= off <= 90.0:
+        p.append("TX pan offset must be in [-90, 90]°")
     if v["drift_period"] < 0:
         p.append("drift every N steps must be ≥ 0 (0 disables drift)")
     if not math.isfinite(v["drift_deg"]) or not 0.0 <= v["drift_deg"] <= 90.0:
         p.append("drift size must be in [0, 90]°")
     return p
+
+
+def validate_calibration_margin(margin_db):
+    """Margin (dB) below the best-aligned power for RX sensitivity."""
+    if not math.isfinite(margin_db) or not 0.0 <= margin_db <= 40.0:
+        return ["calibration margin must be in [0, 40] dB"]
+    return []

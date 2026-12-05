@@ -116,3 +116,31 @@ def test_action_names_use_real_axis(env_factory, trainer_factory):
     names = [tr._action_name(a) for a in range(env.rx_ctl.n_actions)]
     assert names == ["pan-", "pan+", "tilt-", "tilt+", "hold",
                      "move_z-", "move_z+"]
+
+
+# ---------------- stop requests ----------------
+
+def test_stop_before_run_is_honored(env, trainer_factory):
+    # a stop that lands just before the run starts (e.g. the window
+    # closing) must end the run, not be silently discarded
+    tr = trainer_factory(env)
+    tr.stop()
+    assert tr.run(50) is True
+    assert tr.episode == 0
+    assert tr.stop_flag is False          # consumed
+    assert tr.run(3) is False             # next run is unaffected
+    assert tr.episode == 3
+
+
+def test_stop_during_run(env, trainer_factory):
+    tr = trainer_factory(env)
+    assert tr.run(50, on_episode=lambda ep, s, ok: ep == 2 and tr.stop()
+                  ) is True
+    assert tr.episode == 2 and tr.was_stopped
+
+
+def test_clear_stop_drops_stale_request(env, trainer_factory):
+    tr = trainer_factory(env)
+    tr.stop()
+    tr.clear_stop()
+    assert tr.run(2) is False and tr.episode == 2

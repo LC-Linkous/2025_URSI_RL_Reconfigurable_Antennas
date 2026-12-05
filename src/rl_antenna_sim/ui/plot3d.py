@@ -2,8 +2,8 @@
 #   Reconfigurable Antenna RL Simulator
 #   'ui/plot3d.py'
 #   Renders the two-antenna scene (panels, boresights, HPBW cones,
-#   line-of-sight) with matplotlib's Agg backend and returns base64
-#   PNGs for display in a Flet Image control.
+#   line-of-sight) with matplotlib's Agg backend and returns PNG
+#   bytes for display in a Flet Image control.
 #
 #   Author(s): Lauren Linkous (LINKOUSLC@vcu.edu)
 ##--------------------------------------------------------------------\
