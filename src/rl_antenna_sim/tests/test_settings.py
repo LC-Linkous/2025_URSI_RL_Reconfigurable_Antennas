@@ -258,3 +258,108 @@ def test_node_tab_shows_rounded_orientation(app):
     # startup randomizes the RX; the fields must stay readable
     for f in (app.tab_rx.f_pan, app.tab_rx.f_tilt):
         assert len(f.value.split(".")[-1]) <= 1
+
+
+# ---------------- live orientation readout ----------------
+
+def test_orientation_fields_are_readonly_and_ignored(app):
+    f = app.tab_rx
+    assert f.f_pan.read_only and f.f_tilt.read_only
+    f.f_pan.value = "not a number"        # can't break Apply any more
+    f.f_x.value = "18"
+    f._apply()
+    assert not any(err for err, _ in app.logs)
+
+
+def test_shown_frame_updates_orientation(app):
+    queued = []
+    app._ui = queued.append
+    app.env.reset()
+    pan, tilt = app.rx.pan, app.rx.tilt
+    app.refresh_plot(episode=1, step=1)
+    app.rx.pan += 30.0                    # worker moves on before display
+    queued[0]()
+    assert app.tab_rx.f_pan.value == f"{pan:.1f}"     # as drawn
+    assert app.tab_rx.f_tilt.value == f"{tilt:.1f}"
+    assert app.tab_tx.f_pan.value == f"{app.tx.pan:.1f}"
+
+
+def test_orientation_follows_training(app):
+    app._ui = lambda fn: fn()
+    v = dict(app.tab_rl.values(), episodes=2, delay_s=0.0, render_every=1)
+    app._ensure_trainer(v)
+    app.running = True
+    app._run_loop(v)
+    assert app.tab_rx.f_pan.value == f"{app.rx.pan:.1f}"
+
+
+def test_track_log_reports_uptime(app):
+    app.tab_exp.dd_scenario.value = "track"
+    app.tab_exp._apply()
+    v = dict(app.tab_rl.values(), episodes=2, max_steps=40, greedy=True,
+             delay_s=0.0, render_every=40)
+    app._ensure_trainer(v)
+    app._ui = lambda fn: fn()
+    app._run_loop(v)
+    lines = [t for _, t in app.logs if t.startswith("Episode ")]
+    assert len(lines) == 2
+    assert all("% of 40 steps" in t for t in lines)
+    assert all(" held," in t or " lost," in t for t in lines)
+
+
+def test_track_log_rounds_uptime_down(app):
+    # 69.6% must not print as 70% next to "lost"
+    app.tab_exp.dd_scenario.value = "track"
+    app.tab_exp._apply()
+    v = dict(app.tab_rl.values(), episodes=1, greedy=True, delay_s=0.0,
+             render_every=1000)
+    app._ensure_trainer(v)
+    app._ui = lambda fn: fn()
+
+    def fake_run(n, **kw):
+        app.trainer.episode_log.append({"link_uptime": 0.696})
+        kw["on_episode"](1, 250, False)
+        return False
+    app.trainer.run = fake_run
+    app._run_loop(v)
+    assert any("link lost, up 69% of 250 steps" in t for _, t in app.logs)
+
+
+# ---------------- link budget line ----------------
+
+def _budget_lines(app):
+    return [t for _, t in app.logs if t.startswith("Link budget")]
+
+
+def test_budget_line_numbers(app):
+    app._log_budget()
+    line = _budget_lines(app)[-1]
+    assert "Pt 10.0 + Gt 22.6 + Gr 22.6 − FSPL 76.8 (28.6 m, 5.8 GHz)" in line
+    assert "= Pr -21.6 dBm, margin +8.4 dB" in line
+
+
+def test_budget_line_follows_settings(app):
+    app.tab_rl.f_freq.value = "2.4"
+    app.tab_rl._apply()                         # frequency
+    assert "FSPL 69.2 (28.6 m, 2.4 GHz)" in _budget_lines(app)[-1]
+    app.tab_tx.f_rf.value = "16"
+    app.tab_tx._apply()                         # TX power
+    assert "Pt 16.0" in _budget_lines(app)[-1]
+    app.tab_exp.f_tx_offset.value = "14"
+    app.tab_exp._apply()                        # TX offset
+    assert "Gt 12.3" in _budget_lines(app)[-1]
+
+
+def test_budget_line_flags_impossible_link(app):
+    app.tab_rx.f_rf.value = "-20"               # above best Pr
+    app.tab_rx._apply()
+    err, text = [(e, t) for e, t in app.logs
+                 if t.startswith("Link budget")][-1]
+    assert err and "can't close" in text
+
+
+def test_frequency_not_changed_mid_run(app):
+    app.running = True
+    app.tab_rl.f_freq.value = "2.4"
+    app.tab_rl._apply()
+    assert app.env.link.freq_ghz == 5.8

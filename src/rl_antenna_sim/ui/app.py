@@ -84,9 +84,15 @@ class NodeSettingsTab(ft.Column):
         self.f_x = _num_field("x", a.base_position[0])
         self.f_y = _num_field("y", a.base_position[1])
         self.f_z = _num_field("z", a.base_position[2])
-        # orientation is random at startup: show it to 0.1 deg
-        self.f_pan = _num_field("pan°", round(a.pan, 1))
-        self.f_tilt = _num_field("tilt°", round(a.tilt, 1))
+        # Live readout, not a setting: every episode start sets the
+        # orientation (Search: random RX; TX aimed at the RX), so a
+        # typed value could never stick. Updated with each shown frame.
+        self.f_pan = _num_field("pan° (now)", round(a.pan, 1))
+        self.f_tilt = _num_field("tilt° (now)", round(a.tilt, 1))
+        for f in (self.f_pan, self.f_tilt):
+            f.read_only = True
+            f.filled = True              # grey fill: a readout, not input
+            f.fill_color = "#ECEAF2"
         self.f_hpbw = _num_field("HPBW° (cone)", a.cone_hpbw, width=130)
         self.f_pan_lo = _num_field("pan min", a.pan_limits[0])
         self.f_pan_hi = _num_field("pan max", a.pan_limits[1])
@@ -121,6 +127,11 @@ class NodeSettingsTab(ft.Column):
             scroll=ft.ScrollMode.AUTO,
         )
 
+    def show_orientation(self, pan, tilt):
+        """Update the read-only pan/tilt readout."""
+        self.f_pan.value = f"{pan:.1f}"
+        self.f_tilt.value = f"{tilt:.1f}"
+
     def _apply(self, e=None):
         a = self.antenna
         if self._is_busy():
@@ -130,7 +141,7 @@ class NodeSettingsTab(ft.Column):
         # parse and validate everything first, then commit, so a bad
         # field can't leave the node half-updated
         fields = dict(x=self.f_x, y=self.f_y, z=self.f_z,
-                      pan=self.f_pan, tilt=self.f_tilt, hpbw=self.f_hpbw,
+                      hpbw=self.f_hpbw,
                       pan_min=self.f_pan_lo, pan_max=self.f_pan_hi,
                       tilt_min=self.f_tilt_lo, tilt_max=self.f_tilt_hi,
                       lin_x=self.f_lin_x, lin_y=self.f_lin_y,
@@ -148,7 +159,6 @@ class NodeSettingsTab(ft.Column):
             self._on_apply(f"{a.name}: " + "; ".join(problems), error=True)
             return
         a.set_base_position(v["x"], v["y"], v["z"])
-        a.pan, a.tilt = v["pan"], v["tilt"]
         a.cone_hpbw = v["hpbw"]
         a.pan_limits = (v["pan_min"], v["pan_max"])
         a.tilt_limits = (v["tilt_min"], v["tilt_max"])
@@ -449,7 +459,7 @@ class App:
                                    on_load=self.on_load_pattern,
                                    on_clear=self.on_clear_pattern,
                                    on_recalibrate=self.on_recalibrate)
-        self.tab_rl = RLSettingsTab(self.log_applied,
+        self.tab_rl = RLSettingsTab(self.on_rl_applied,
                                     on_save_q=self.on_save_q,
                                     on_load_q=self.on_load_q,
                                     on_export=self.on_export_run)
@@ -515,6 +525,7 @@ class App:
         ))
 
         self.log("Ready. Configure the nodes, then press Start to train.")
+        self._log_budget()
         self.refresh_pattern_previews()
 
     # ---------------- helpers ----------------
@@ -581,6 +592,27 @@ class App:
 
     def log_applied(self, msg, error=False):
         self.log(msg, error=error)
+
+    def _log_budget(self):
+        """One line with the best-aligned link budget, so the margin can
+        be checked by hand (tutorial Part 4)."""
+        b = self.env.best_aligned_budget(include_tx_offset=True)
+        m = b["margin_db"]
+        self.log(f"Link budget, RX perfectly aligned: Pt {b['tx_power_dbm']:.1f}"
+                 f" + Gt {b['tx_gain_dbi']:.1f} + Gr {b['rx_gain_dbi']:.1f}"
+                 f" − FSPL {b['fspl_db']:.1f} ({b['distance_m']:.1f} m, "
+                 f"{b['freq_ghz']:g} GHz) = Pr {b['pr_dbm']:.1f} dBm, "
+                 f"margin {m:+.1f} dB"
+                 + ("" if m >= 0 else " (the link can't close)"),
+                 error=m < 0)
+
+    def on_rl_applied(self, msg, error=False):
+        self.log(msg, error=error)
+        if error or self.running:
+            return
+        # frequency is the one RL Options value in the link budget
+        self.env.link.freq_ghz = self.tab_rl.values()["freq_ghz"]
+        self._log_budget()
 
     def _refuse_if_running(self, what):
         """Log and return True if a run is active. Changing the env or
@@ -676,6 +708,7 @@ class App:
         if self.trainer is not None:
             self.trainer = None
             self.log("Pattern changed — Q-table will reset on next Start.")
+        self._log_budget()
         self.env.reset()
         self.refresh_pattern_previews()
         self.refresh_plot()
@@ -705,6 +738,7 @@ class App:
         if self._refuse_if_running("recalibrating"):
             return
         if self._calibrate("re-calibrated"):
+            self._log_budget()
             self.refresh_plot()
 
     def on_clear_pattern(self, key):
@@ -730,6 +764,7 @@ class App:
         if self.trainer is not None:
             self.trainer = None
             self.log("Pattern changed — Q-table will reset on next Start.")
+        self._log_budget()
         self.env.reset()
         self.refresh_pattern_previews()
         self.refresh_plot()
@@ -738,6 +773,7 @@ class App:
         self.log(msg, error=error)
         if not error:
             self.env._refresh_ranges()
+            self._log_budget()
             self.env.reset()
             self.refresh_pattern_previews()
             self.refresh_plot()
@@ -757,6 +793,7 @@ class App:
         if self.trainer is not None and not self.trainer.matches(self.env):
             self.trainer = None
             self.log("Experiment changed — Q-table will reset on next Start.")
+        self._log_budget()             # the TX offset changes the margin
         self.env.reset()
         self.refresh_plot()
 
@@ -913,17 +950,24 @@ class App:
         eps = self.trainer.rx_agent.epsilon if self.trainer else None
         png = self.renderer.render_png(episode=episode, step=step,
                                        epsilon=eps)
+        # orientation as drawn in this frame (the worker moves on)
+        orient = (self.rx.pan, self.rx.tilt, self.tx.pan, self.tx.tilt)
         with self._frame_lock:
             already_scheduled = self._pending_frame is not None
             self._pending_frame = png
+            self._pending_orient = orient
         if not already_scheduled:
             self._ui(self._show_pending_frame)
 
     def _show_pending_frame(self):
         with self._frame_lock:
             png, self._pending_frame = self._pending_frame, None
+            orient = getattr(self, "_pending_orient", None)
         if png is not None:
             self.img.src = png
+            if orient is not None:
+                self.tab_rx.show_orientation(orient[0], orient[1])
+                self.tab_tx.show_orientation(orient[2], orient[3])
 
     # ---------------- button handlers ----------------
 
@@ -973,12 +1017,25 @@ class App:
                 time.sleep(v["delay_s"])
 
         def on_episode(ep, steps, success):
-            tag = "link up" if success else "no link"
             # a demo is short and every episode matters, so log them all;
             # in training, log successes and every 10th episode
-            if v["greedy"] or success or ep % 10 == 0:
+            if not (v["greedy"] or success or ep % 10 == 0):
+                return
+            eps = self.trainer.rx_agent.epsilon
+            if self.env.scenario == "track":
+                # track episodes always run full length: what matters is
+                # how much of the time the link stayed up
+                up = self.trainer.episode_log[-1]["link_uptime"]
+                tag = "held" if success else "lost"
+                # round down, so 69.6% shows as 69% and never looks like
+                # it reached the 70% success threshold
+                pct = int(up * 100 + 1e-9)
+                self.log(f"Episode {ep}: link {tag}, up {pct}% of "
+                         f"{steps} steps (ε={eps:.3f})")
+            else:
+                tag = "link up" if success else "no link"
                 self.log(f"Episode {ep}: {tag} in {steps} steps "
-                         f"(ε={self.trainer.rx_agent.epsilon:.3f})")
+                         f"(ε={eps:.3f})")
 
         try:
             stopped = self.trainer.run(v["episodes"], greedy=v["greedy"],

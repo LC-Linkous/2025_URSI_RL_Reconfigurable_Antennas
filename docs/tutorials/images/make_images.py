@@ -255,7 +255,251 @@ def part2(app, part1_run):
     print("  poses whose best action is hold:", int(hold.sum()))
 
 
+# ---------------- Part 3 ----------------
+
+def plot_episode(run, ax, title):
+    """The Part 3 tutorial's plotting function, unchanged: received power
+    through a typical greedy-demo episode of an export (the one with the
+    median link uptime), with each TX drift marked."""
+    st = pd.read_csv(f"{run}/steps.csv")
+    demo = st[st["mode"] == "greedy"]
+    uptime = demo.groupby("episode")["link_up"].mean().sort_values()
+    typical = uptime.index[len(uptime) // 2]            # the median one
+    one = demo[demo["episode"] == typical]
+    ax.plot(one["step"], one["pr_dbm"], color="tab:blue")
+    ax.axhline(-30, ls="--", color="gray")              # sensitivity
+    for s in one.loc[one["tx_drifted"] == 1, "step"]:
+        ax.axvline(s, color="tab:red", alpha=0.35)       # a TX drift
+    up = one["link_up"].mean()
+    ax.set_title(f"{title}: link up {up:.0%} of steps", fontsize=10)
+    ax.set_ylabel("Pr (dBm)")
+
+
+def track_run(sensing, drift_mode, drift_deg, episodes, frame_at=None):
+    """Follow Part 3's GUI steps for one experiment with seed 1."""
+    app = make_app()
+    app.tab_exp.dd_scenario.value = "track"
+    app.tab_exp.dd_sensing.value = sensing
+    app.tab_exp.dd_drift_mode.value = drift_mode
+    app.tab_exp.f_drift_deg.value = str(drift_deg)
+    app.tab_exp._apply()
+    app.tab_rl.f_seed.value = str(SEED)
+    app.tab_rl.f_episodes.value = str(episodes)
+    v = app.tab_rl.values()
+    app._ensure_trainer(v)
+    app.run_settings = {"rl": dict(v), "exp": app.tab_exp.values()}
+    tr = app.trainer
+    shot = {}
+
+    def on_step(ep, st):
+        # the first moment a drift has left the RX well off target
+        if (frame_at and not shot and ep >= frame_at
+                and st % app.env.drift_period == 0
+                and app.env.rx_ctl.error() > 8 and not app.env.link_up()):
+            shot["png"] = app.renderer.render_png(
+                episode=ep, step=st, epsilon=tr.rx_agent.epsilon)
+
+    tr.run(episodes, on_step=on_step, render_every=1)
+    tr.run(5, greedy=True)
+    run = export_run(app, base_dir=tempfile.mkdtemp())
+    log = tr.episode_log
+    train = [r for r in log if r["mode"] == "train"]
+    demo = [r for r in log if r["mode"] == "greedy"]
+    stats = dict(
+        shape=list(tr.rx_agent.Q.shape),
+        train_uptime_last100=round(
+            sum(r["link_uptime"] for r in train[-100:]) / 100, 3),
+        demo_uptime=[r["link_uptime"] for r in demo],
+        demo_success=[r["success"] for r in demo],
+    )
+    return run, stats, shot.get("png")
+
+
+def reference_uptime(drift_mode, drift_deg, policy, episodes=40):
+    """Link uptime of two fixed policies, for scale: "hold" never moves;
+    "perfect" always takes the turn that most reduces the true pointing
+    error. Not trainable in the GUI; quoted in Part 3."""
+    app = make_app()
+    env = app.env
+    env.scenario = "track"
+    env.drift_mode = drift_mode
+    env.drift_deg = float(drift_deg)
+    env.drift_period = 30
+    env.reseed(99)
+    ups = []
+    for _ in range(episodes):
+        env.reset()
+        up = 0
+        for _ in range(250):
+            if policy == "hold":
+                a = 4
+            else:
+                errs = []
+                for a2 in range(5):
+                    save = (env.rx.pan, env.rx.tilt)
+                    env.rx_ctl.apply(a2)
+                    errs.append(env.rx.pointing_error_to(env.tx.position))
+                    env.rx.pan, env.rx.tilt = save
+                a = int(min(range(5), key=errs.__getitem__))
+            env.step(a)
+            up += env.link_up()
+        ups.append(up / 250)
+    return round(sum(ups) / len(ups), 3)
+
+
+def part3():
+    cases = [
+        ("Beam drift 6°, pointing error", ("error", "beam", 6, 300)),
+        ("Position drift 12°, pointing error",
+         ("error", "position", 12, 300)),
+        ("Position drift 12°, encoder only",
+         ("encoder", "position", 12, 600)),
+        ("Position drift 12°, encoder + signal",
+         ("encoder_signal", "position", 12, 600)),
+    ]
+    runs = {}
+    print("\nfor the Part 3 text:")
+    for mode, deg in (("beam", 6), ("position", 12), ("position", 6),
+                      ("beam", 12)):
+        print(f"  reference uptime, {mode} {deg}°: hold "
+              f"{reference_uptime(mode, deg, 'hold')}, perfect "
+              f"{reference_uptime(mode, deg, 'perfect')}")
+    for i, (label, args) in enumerate(cases):
+        frame = 3 if i == 1 else None      # from episode 3 on
+        run, stats, png = track_run(*args, frame_at=frame)
+        runs[label] = run
+        print(f"  {label}: {stats}")
+        if png:
+            save("03-scene-track-drift.png", png)
+
+    # the tutorial's per-episode plot, once per experiment
+    fig, axes = plt.subplots(4, 1, figsize=(8, 9.5), sharex=True)
+    for ax, (label, run) in zip(axes, runs.items()):
+        plot_episode(run, ax, label)
+    axes[-1].set_xlabel("step")
+    fig.tight_layout()
+    fig.savefig(os.path.join(HERE, "03-power-traces.png"), dpi=110)
+    print("wrote 03-power-traces.png")
+
+    # the tutorial's uptime comparison
+    fig, ax = plt.subplots(figsize=(7, 4))
+    for label, run in list(runs.items())[1:]:
+        ep = pd.read_csv(f"{run}/episodes.csv")
+        train = ep[ep["mode"] == "train"]
+        ax.plot(train["episode"], train["link_uptime"].rolling(25).mean(),
+                label=label.split(", ")[1])
+    ax.axhline(0.54, ls=":", color="gray")
+    ax.text(5, 0.555, "holding still", color="gray", fontsize=9)
+    ax.set_ylim(0, 1.02)
+    ax.set_xlabel("episode")
+    ax.set_ylabel("link uptime\n(25-episode average)")
+    ax.set_title("Position drift 12°")
+    ax.legend(loc="lower right")
+    fig.savefig(os.path.join(HERE, "03-uptime-compare.png"), dpi=110,
+                bbox_inches="tight")
+    print("wrote 03-uptime-compare.png")
+
+
+# ---------------- Part 4 ----------------
+
+def closing_angle(app):
+    """Largest RX error (TX perfectly aimed) at which the link is up,
+    found by turning the RX away from the TX in 0.1 deg steps."""
+    import numpy as np
+    env = app.env
+    env.reset()
+    p0, t0 = env.rx_ctl._required_angles()
+    best = 0.0
+    for e in np.arange(0, 90, 0.1):
+        env.rx.pan, env.rx.tilt = p0 + e, t0
+        if not env.link_up():
+            break
+        best = env.rx.pointing_error_to(env.tx.position)
+    return best
+
+
+def part4():
+    import numpy as np
+    from sim.link_budget import gain_at
+
+    def budget_case(label, setup):
+        app = make_app()
+        setup(app)
+        b = app.env.best_aligned_budget(include_tx_offset=True)
+        th = closing_angle(app) if b["margin_db"] >= 0 else None
+        print(f"  {label:28s} d {b['distance_m']:.2f} m, FSPL "
+              f"{b['fspl_db']:.2f}, Gr {b['rx_gain_dbi']:.2f}, Pr "
+              f"{b['pr_dbm']:.2f}, margin {b['margin_db']:+.2f}, closes "
+              f"up to {th if th is None else round(th, 1)} deg")
+        return b, th
+
+    def field(tab, name, value):
+        getattr(tab, name).value = value
+
+    print("\nfor the Part 4 text:")
+    default, th0 = budget_case("default", lambda a: None)
+    far, th_far = budget_case("RX at (36, 44, 11)", lambda a: (
+        field(a.tab_rx, "f_x", "36"), field(a.tab_rx, "f_y", "44"),
+        field(a.tab_rx, "f_z", "11"), a.tab_rx._apply()))
+    budget_case("2.4 GHz", lambda a: (field(a.tab_rl, "f_freq", "2.4"),
+                                      a.tab_rl._apply()))
+    budget_case("TX power 16 dBm", lambda a: (
+        field(a.tab_tx, "f_rf", "16"), a.tab_tx._apply()))
+    budget_case("sensitivity -40 dBm", lambda a: (
+        field(a.tab_rx, "f_rf", "-40"), a.tab_rx._apply()))
+    budget_case("sensitivity -20 dBm", lambda a: (
+        field(a.tab_rx, "f_rf", "-20"), a.tab_rx._apply()))
+    sweep = {}
+    for h in (10, 15, 20, 25, 30, 35):
+        b, th = budget_case(f"RX HPBW {h}", lambda a, h=h: (
+            field(a.tab_rx, "f_hpbw", str(h)), a.tab_rx._apply()))
+        sweep[h] = (b["margin_db"], th)
+
+    # how much gain the RX loses as it turns away, against the margin
+    err = np.linspace(0, 25, 251)
+    loss = np.array([gain_at(15, 0) - gain_at(15, e) for e in err])
+    fig, ax = plt.subplots(figsize=(7, 4))
+    ax.plot(err, loss, color="tab:orange", label="RX gain lost (15° beam)")
+    for m, th, c, lab in ((default["margin_db"], th0, "tab:green",
+                           "default, 28.6 m"),
+                          (far["margin_db"], th_far, "tab:red",
+                           "RX twice as far, 57.2 m")):
+        ax.axhline(m, ls="--", color=c)
+        ax.axvline(th, ls=":", color=c)
+        ax.text(0.5, m + 0.4, f"margin {m:.1f} dB ({lab})", color=c,
+                fontsize=9)
+        ax.text(th + 0.3, 13.5, f"{th:.1f}°", color=c, fontsize=9)
+    ax.set_ylim(0, 15)
+    ax.set_xlabel("RX pointing error (deg)")
+    ax.set_ylabel("gain lost (dB)")
+    ax.legend(loc="center right")
+    fig.savefig(os.path.join(HERE, "04-closing-angle.png"), dpi=110,
+                bbox_inches="tight")
+    print("wrote 04-closing-angle.png")
+
+    # the beamwidth trade-off: margin falls, closing angle peaks
+    hs = np.linspace(6, 40, 200)
+    m = default["margin_db"] - 20 * np.log10(hs / 15)
+    th = np.where(m > 0, hs * np.sqrt(np.clip(m, 0, None) / 12), np.nan)
+    fig, ax1 = plt.subplots(figsize=(7, 4))
+    ax1.plot(hs, th, color="tab:purple", label="closing angle (formula)")
+    ax1.plot(list(sweep), [v[1] for v in sweep.values()], "o",
+             color="tab:purple", label="closing angle (simulator)")
+    ax1.set_xlabel("RX beamwidth, HPBW (deg)")
+    ax1.set_ylabel("closing angle (deg)", color="tab:purple")
+    ax2 = ax1.twinx()
+    ax2.plot(hs, m, color="tab:gray", ls="--")
+    ax2.set_ylabel("margin when aligned (dB)", color="tab:gray")
+    ax1.plot([], [], color="tab:gray", ls="--", label="margin (right axis)")
+    ax1.legend(loc="lower center")
+    fig.savefig(os.path.join(HERE, "04-beamwidth-tradeoff.png"), dpi=110,
+                bbox_inches="tight")
+    print("wrote 04-beamwidth-tradeoff.png")
+
+
 if __name__ == "__main__":
     part0(make_app())
     p1 = part1(make_app())
     part2(make_app(), p1)
+    part3()
+    part4()

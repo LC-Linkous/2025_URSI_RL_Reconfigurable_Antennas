@@ -1,5 +1,6 @@
 # 2025_URSI_RL_Reconfigurable_Antennas
 
+[![Tests](https://github.com/LC-Linkous/2025_URSI_RL_Reconfigurable_Antennas/actions/workflows/tests.yml/badge.svg)](https://github.com/LC-Linkous/2025_URSI_RL_Reconfigurable_Antennas/actions/workflows/tests.yml)
 [![License: GPL v2](https://img.shields.io/badge/License-GPL_v2-blue.svg)](LICENSE)
 [![DOI](https://img.shields.io/badge/DOI-10.23919%2FUSNC--URSINRSM66067.2025.10907084-1f57b6.svg)](https://doi.org/10.23919/USNC-URSINRSM66067.2025.10907084)
 [![Python](https://img.shields.io/badge/Python-3.10+-3776AB.svg?logo=python&logoColor=white)](https://www.python.org)
@@ -45,7 +46,7 @@ This repository accompanies the paper *"Reinforcement Learning Controlled Mechan
 - **Friis link budget:** received power from TX power, both antennas' gains toward each other and free-space path loss at a chosen frequency.
 - **Analytic or loaded radiation patterns:** an analytic HPBW beam by default, or a `phi, theta, gain` CSV such as an HFSS export, looked up in full 3-D.
 - **Configurable motion:** per-axis pan/tilt limits, optional linear travel per axis, and adjustable step sizes.
-- **Live 3D visualization** while training, plus a greedy-policy demo mode.
+- **Live 3D visualization** while training, plus a greedy-policy demo mode. Runs as a desktop app or in a web browser.
 - **Reproducible runs:** every run has a recorded random seed.
 - **Run export:** configuration JSON, per-episode and per-step CSVs, a learning-curve plot and a scene snapshot.
 
@@ -85,18 +86,28 @@ python main.py
 
 `main.py` must be run from inside `src/rl_antenna_sim/` because it imports the `sim`, `rl` and `ui` packages relative to that folder. The first launch takes a little longer while Flet sets up its desktop client.
 
+To use it in a web browser instead of a desktop window:
+
+```bash
+python main.py --web             # add --port 8550 to choose the port
+```
+
+The first `--web` launch downloads Flet's web component, so it needs an internet connection once.
+
 Run the tests from the same folder:
 
 ```bash
-python -m pytest -m "not slow"   # unit tests (a few seconds)
-python -m pytest                 # everything, including training-convergence runs (~2–3 min)
+python -m pytest -m "not slow"   # unit tests (under a minute)
+python -m pytest                 # everything, including training-convergence runs (~3 min)
 ```
+
+The same tests run automatically on every push to GitHub (Python 3.10 with Flet 0.85, Python 3.13 with the latest Flet 1.x, and Windows); the **Tests** badge above shows the latest result.
 
 ## A first experiment
 
 1. Launch the app and press **Start** with the defaults (Search, Pointing error, 400 episodes). The RX should learn to find the TX within a few hundred episodes; watch the status log for `link up` episodes.
 2. Turn on **Greedy demo** in the RL Options tab and press **Start** again to replay the learned policy without exploration.
-3. Switch **RX sensing** to *Encoder only* and press **Apply** (this starts a fresh Q-table). Raise **episodes** to about 2000 and press **Start**. Blind learning takes several times as many episodes.
+3. Switch **RX sensing** to *Encoder only* and press **Apply** (this starts a fresh Q-table). Raise **episodes** to about 2000 and press **Start**. The blind RX learns from received power alone; it needs more episodes before every greedy-demo episode succeeds, and what it learns only works for this antenna layout ([tutorial Part 2](docs/tutorials/02-going-blind.md)).
 4. Switch **Scenario** to *Track* and **Track drift** to *Position*, press **Apply**, and train again. The TX now moves around the RX every 30 steps and the RX has to re-point to keep the link.
 5. Press **Export run** to save the learning curve and trajectory data under `exports/`.
 
@@ -115,7 +126,7 @@ The app keeps the current Q-table only while it still fits the experiment. Chang
 | **Start** | Begin training (or a greedy demo) with the current settings. The scene animates as the RX searches. |
 | **Stop** | Interrupt the current run. The learned Q-table is kept. |
 | **Clear** | Discard the Q-table and re-randomize the RX orientation. The next **Start** builds a new table from the current settings, with a new seed. Pressing **Clear** during a run stops the run first. |
-| Status log | Timestamped messages: episode results, settings applied, warnings. |
+| Status log | Timestamped messages: episode results, settings applied, warnings, and a **Link budget** line (Pt + Gt + Gr − FSPL = Pr, and the margin, with the RX perfectly aligned) at startup and whenever a setting that affects it is applied. |
 
 The scene title shows the run state, scenario (and Track drift type) and sensing mode; received power `Pr`, RX sensitivity and link margin; TX and RX pointing errors; and the TX–RX distance `d`. Cones turn green when a node is on target, and the link line turns green when the link is up.
 
@@ -129,7 +140,7 @@ The scene title shows the run state, scenario (and Track drift type) and sensing
 | ------ | ------- | ------- | ------- |
 | **Scenario** | Search / Track | Search | *Search*: the TX is fixed and the RX starts at a random orientation. *Track*: the RX starts within a few degrees of alignment, and every N steps the TX drifts (see **Track drift**). The RX is not told when this happens. |
 | **RX sensing** | Pointing error / Encoder only / Encoder + signal | Pointing error | *Pointing error*: the RX state is its signed pan/tilt error to the TX, so it effectively knows the bearing. *Encoder only*: the RX state is only its own absolute pan/tilt; the target direction comes only through the received-power reward. *Encoder + signal*: the encoder pose plus the link margin in five coarse levels (below −20, −20 to −10, −10 to −3, −3 to 0, and ≥ 0 dB), so the RX can tell a lost link from a good one at the same pose. |
-| **TX aim** | Straight at RX / Slightly off | Straight at RX | Aim the TX exactly at the RX, or 6° off in pan. The offset lowers the link margin, so the RX has to point more precisely. |
+| **TX pan offset** | −90 to 90° | 0 | How far the TX is aimed off the RX, in pan. 0 aims it straight at the RX. An offset lowers the link margin, so the RX has to point more precisely (6° is a good "slightly off" setting). With the defaults the link stops closing at about 14°; **Start** warns when the link can't close even with the RX perfectly aligned. |
 | **Track drift** | Beam / Position | Beam | Track only. *Beam*: the TX rotates in place. The RX's best pointing never changes; only the received power drops, so this tests holding alignment. *Position*: the TX moves around the RX at a fixed distance and keeps aiming at it, so the RX's best pointing moves and the RX has to re-point. |
 | **drift every N steps** | integer | 30 | Track only: how often the TX drifts. 0 turns drift off. |
 | **drift size (deg)** | 0–90 | 6 | Track only: maximum change per drift event in azimuth (half this in elevation). In *Beam* mode it is the TX's rotation; in *Position* mode it is how far the TX's bearing, seen from the RX, moves. Total drift is capped at twice this value in azimuth and once this value in elevation. |
@@ -145,8 +156,8 @@ Per-antenna geometry, beam, motion limits and RF setting. Both tabs have the sam
 | Field | Units | Default (RX / TX) | Meaning |
 | ----- | ----- | ----------------- | ------- |
 | **x, y, z** | m | 18, 22, 8 / 0, 0, 5 | Home position. Distances feed the Friis path loss, so coordinates are in meters. |
-| **pan°** | deg | 0 | Azimuth, rotation about the vertical (z) axis. |
-| **tilt°** | deg | 0 | Elevation. |
+| **pan° (now)** | deg | (live) | Read-only readout of the current azimuth (rotation about the vertical axis), updated as the scene redraws. Episode starts set the orientation: a random RX in Search, the TX aimed at the RX. |
+| **tilt° (now)** | deg | (live) | Read-only readout of the current elevation. |
 | **HPBW° (cone)** | deg, 0–180 | 15 | Half-power beamwidth of the analytic beam. While a pattern is loaded, the pattern's own beamwidth is used; a value entered here takes effect when the pattern is reverted. |
 | **pan min / pan max** | deg, −180 to 180 | −180 / 180 | Pan limits. A full 360° span wraps around; a narrower span clamps. pan° must lie within them. |
 | **tilt min / tilt max** | deg, −90 to 90 | −45 / 45 | Tilt limits (clamped). tilt° must lie within them. |
@@ -171,6 +182,8 @@ Load a measured or simulated radiation pattern for either node, or revert to the
 | ------- | ------ |
 | **Load TX CSV / Load RX CSV** | Load a pattern for that node. |
 | **Revert TX to cone / Revert RX to cone** | Discard the loaded pattern and return to the analytic beam. |
+| **calibration margin (dB)** | 0–40 dB, default 6. How far below the best-aligned received power RX sensitivity is set when a pattern is loaded. |
+| **Recalibrate now** | Set RX sensitivity from the margin again, for the current antennas. |
 
 **CSV format:** three columns, `phi`, `theta`, `gain` in dBi, forming a complete phi × theta grid (one row per pair). A header is optional; columns whose names contain `phi`, `theta` or `gain` are detected automatically, and otherwise the first three columns are used in that order. HFSS gain exports work as-is, for example:
 
@@ -188,10 +201,11 @@ When a pattern is loaded:
 - The pattern's peak direction is placed on the antenna's boresight. The pattern's +z axis is treated as the panel normal, then rotated the shortest way onto the peak, so for a patch modelled in the XY plane the pattern keeps its natural orientation.
 - Gain toward the other node is looked up in full 3-D, so a beam that is wider in one plane than the other, or has uneven sidelobes, gives different gains for the same off-axis angle in different directions.
 - Each cut's HPBW is the width of the region around the peak that stays within 3 dB. The node's beam cone in the 3D scene uses the narrower of the two.
-- RX sensitivity is automatically set 6 dB below the best-aligned received power, and the log warns if the link cannot close. Reverting both nodes to the analytic beam restores the sensitivity you had before.
+- RX sensitivity is automatically set **calibration margin** dB (default 6) below the best-aligned received power, and the log warns if the link cannot close. A larger margin makes the link easier to close. Reverting both nodes to the analytic beam restores the sensitivity you had before.
+- **Recalibrate now** re-applies the margin to the antennas as they are (patterns or cones), for example after changing the margin, the geometry or the TX power.
 - The current Q-table is discarded and a new one is created on the next **Start**.
 
-The desktop app is recommended for this tab because it uses the native file picker.
+Pattern files are read through the file picker, which works the same in the desktop app and in a browser.
 
 ### RL Options tab
 
@@ -205,14 +219,15 @@ The desktop app is recommended for this tab because it uses the native file pick
 | **step (deg)** | 5 | Pan/tilt change per action (0–90°). Also sets the angular state-bin size; the number of bins follows the pan/tilt limits. |
 | **move step (m)** | 1.0 | Linear move per action, when an RX axis is unlocked. |
 | **max steps/ep** | 250 | Step cap per episode. |
-| **episodes** | 400 | Episodes per **Start**. Encoder mode typically needs 1500–2500. |
+| **episodes** | 400 | Episodes per **Start**. The encoder modes need more, about 2000, before every greedy-demo episode succeeds. |
+| **seed (optional)** | blank | Blank: every new Q-table gets a random seed (shown in the Status log). A whole number makes the run repeatable: the same settings and seed give exactly the same results. Changing it starts a new Q-table. |
 | **draw every N** | 4 | Redraw the scene every N steps. Lower is smoother but slower. |
 | **delay (ms)** | 30 | Pause after each redraw, to slow the animation. |
 | **Greedy demo (no learning)** | off | Replay the current policy with no exploration and no Q updates. |
 
 | Button | Action |
 | ------ | ------ |
-| **Save Q** | Save the Q-table to a `.npz` file you choose (default name `q_tables.npz`). The file records the settings the table was trained under. |
+| **Save Q** | Save the Q-table to a `.npz` file you choose (default name `q_tables.npz`); in a browser it downloads. The file records the settings the table was trained under. |
 | **Load Q** | Load a saved `.npz` Q-table. It must have been trained with the same scenario, sensing mode, Track drift type, step sizes, pan/tilt limits and unlocked axes; otherwise the log says which settings differ. Files saved by older versions are checked on table shape only. |
 | **Export run** | Write a timestamped folder under `exports/` (below). |
 
@@ -222,7 +237,7 @@ The desktop app is recommended for this tab because it uses the native file pick
 
 | File | Contents |
 | ---- | -------- |
-| `run_config.json` | Scenario, sensing, Track drift type, hyperparameters, node geometry and RF settings, loaded pattern files, frequency, random seed, the Q-table's settings and a timestamp. Settings are those in effect at the most recent **Start**, not the fields at export time. |
+| `run_config.json` | Scenario, sensing, Track drift type, TX pan offset, hyperparameters, node geometry and RF settings, loaded pattern files, calibration margin, frequency, random seed, the Q-table's settings, the fixed design constants (reward weights, Track success threshold, margin levels, gain-model constants) and a timestamp. Settings are those in effect at the most recent **Start**, not the fields at export time. |
 | `episodes.csv` | One row per episode: steps, success, link uptime, final Pr / margin / RX error, ε. This is the learning-curve data. |
 | `steps.csv` | Per-step trajectory (action, RX pan/tilt, pointing error, Pr, reward, link state, TX drift) for the 50 most recent episodes. Move actions are labelled by axis, e.g. `move_z+`. |
 | `learning_curve.png` | Rolling success rate and steps per episode. |

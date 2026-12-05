@@ -457,6 +457,11 @@ class AlignmentEnv:
         offset (see set_tx_aim_offset), i.e. the best the RX can do in
         the experiment as set up. Calibration uses the default (False),
         so the margin is always relative to perfect alignment."""
+        return float(self.best_aligned_budget(include_tx_offset)["pr_dbm"])
+
+    def best_aligned_budget(self, include_tx_offset=False):
+        """The full link-budget breakdown (LinkBudget.budget) for the
+        best-aligned link described in best_aligned_power_dbm()."""
         save = (self.tx.pan, self.tx.tilt, self.rx.pan, self.rx.tilt,
                 self.tx.position.copy(), self.rx.position.copy())
         try:
@@ -466,7 +471,10 @@ class AlignmentEnv:
             self._aim_tx_at_rx(self.tx_aim_offset_deg
                                if include_tx_offset else 0.0)
             self.rx.pan, self.rx.tilt = self.rx_ctl._required_angles()
-            return float(self.received_power_dbm())
+            b = self.link.budget(self.tx, self.rx)
+            b["tx_power_dbm"] = float(self.tx.tx_power_dbm)
+            b["freq_ghz"] = float(self.link.freq_ghz)
+            return b
         finally:
             (self.tx.pan, self.tx.tilt, self.rx.pan, self.rx.tilt,
              txp, rxp) = save

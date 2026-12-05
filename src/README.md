@@ -99,7 +99,7 @@ Q-tables can't be changed; press **Stop** first.
 | **Start** | Begin training (or a greedy demo) with the current settings. The scene animates as the RX searches. |
 | **Stop** | Interrupt the current run. The learned Q-table is kept. |
 | **Clear** | Discard the Q-table and re-randomize the RX orientation. The next **Start** builds a new table from the current settings, with a new seed. Pressing **Clear** during a run stops the run first. |
-| Status log | Timestamped messages: episode results, settings applied, new Q-tables and their seeds, warnings. |
+| Status log | Timestamped messages: episode results, settings applied, new Q-tables and their seeds, warnings, and a **Link budget** line (the best-aligned Pt + Gt + Gr − FSPL = Pr and margin, from `AlignmentEnv.best_aligned_budget()`) at startup and after any change that affects it. |
 
 The 3D scene draws each antenna's panel, boresight line, and HPBW cone (or the
 loaded pattern's main lobe), plus the line-of-sight. The cones turn green when a
@@ -139,8 +139,8 @@ every one is valid.
 | Field | Units | Default (RX / TX) | Meaning |
 | ----- | ----- | ----------------- | ------- |
 | **x, y, z** | m | 18,22,8 / 0,0,5 | Node home position. Distances feed the Friis path loss, so coordinates are in meters. |
-| **pan°** | degrees | 0 | Azimuth orientation (rotation about the vertical axis). Must lie within the pan limits. |
-| **tilt°** | degrees | 0 | Elevation orientation. Must lie within the tilt limits. |
+| **pan° (now)** | degrees | (live) | Read-only: the node's current azimuth (rotation about the vertical axis), updated with each frame shown. Not a setting: every episode start sets the orientation (Search: random RX within its limits; the TX aimed at the RX). |
+| **tilt° (now)** | degrees | (live) | Read-only: the current elevation, as above. |
 | **HPBW° (cone)** | degrees, 0–180 | 15 | Half-power beamwidth of the analytic beam. While a pattern is loaded the pattern's own beamwidth is used; a value entered here takes effect when the pattern is reverted. |
 | **pan min / pan max** | degrees, −180 to 180 | −180 / 180 | Rotational limits in pan. A full 360° span wraps; a narrower span clamps. |
 | **tilt min / tilt max** | degrees, −90 to 90 | −45 / 45 | Rotational limits in tilt (clamped). |
@@ -334,6 +334,14 @@ The same MDP is solved three ways, differing only in what the state reveals:
   agent tell "lost the link" from "have it" at the same pose, which matters
   when the TX moves. The table is five times larger, so it learns more slowly
   at first; in Search it reaches the same ~23 steps after ~2000 episodes.
+
+Measured on Track with 12° position drift (greedy link uptime, 3 seeds):
+pointing error ~99%, Encoder + signal ~71%, Encoder only ~54%, the same as an
+RX that never moves. Encoder only can't notice a drift (its state doesn't
+change); the margin bin lets Encoder + signal notice but not tell where the TX
+went, and training longer (to 2000 episodes) doesn't close the gap. With beam
+drift, or 6° position drift, holding still already keeps the link 93–95% of
+the time, so the sensing mode barely matters. See tutorial Part 3.
 
 ### Scenarios and TX drift
 

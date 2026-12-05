@@ -29,25 +29,27 @@ def _finite(values, names, problems):
 
 
 def validate_node(v, other=None):
-    """Node settings: keys x, y, z, pan, tilt, hpbw, pan_min, pan_max,
-    tilt_min, tilt_max, lin_x, lin_y, lin_z, rf.
+    """Node settings: keys x, y, z, hpbw, pan_min, pan_max, tilt_min,
+    tilt_max, lin_x, lin_y, lin_z, rf; optionally pan and tilt (checked
+    against the limits when given).
 
     `other` is the other Antenna (or None); used to keep the two nodes
     from overlapping anywhere in their travel ranges."""
     p = []
-    keys = ("x", "y", "z", "pan", "tilt", "hpbw", "pan_min", "pan_max",
+    keys = ("x", "y", "z", "hpbw", "pan_min", "pan_max",
             "tilt_min", "tilt_max", "lin_x", "lin_y", "lin_z", "rf")
+    keys += tuple(k for k in ("pan", "tilt") if k in v)
     if not _finite(v, keys, p):
         return p
     if not 0.0 < v["hpbw"] <= 180.0:
         p.append("HPBW must be in (0, 180]°")
     if not -180.0 <= v["pan_min"] < v["pan_max"] <= 180.0:
         p.append("pan limits must satisfy -180 ≤ pan min < pan max ≤ 180")
-    elif not v["pan_min"] <= v["pan"] <= v["pan_max"]:
+    elif "pan" in v and not v["pan_min"] <= v["pan"] <= v["pan_max"]:
         p.append("pan must be within the pan limits")
     if not -90.0 <= v["tilt_min"] < v["tilt_max"] <= 90.0:
         p.append("tilt limits must satisfy -90 ≤ tilt min < tilt max ≤ 90")
-    elif not v["tilt_min"] <= v["tilt"] <= v["tilt_max"]:
+    elif "tilt" in v and not v["tilt_min"] <= v["tilt"] <= v["tilt_max"]:
         p.append("tilt must be within the tilt limits")
     lin = (v["lin_x"], v["lin_y"], v["lin_z"])
     if any(x < 0 for x in lin):

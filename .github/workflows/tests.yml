@@ -1,0 +1,49 @@
+name: tests
+
+on:
+  push:
+  pull_request:
+  workflow_dispatch:
+
+jobs:
+  test:
+    name: ${{ matrix.name }}
+    runs-on: ${{ matrix.os }}
+    strategy:
+      fail-fast: false
+      matrix:
+        include:
+          # oldest supported combination (requirements.txt minimums)
+          - name: oldest (py3.10, flet 0.85)
+            os: ubuntu-latest
+            python: "3.10"
+            flet: "flet==0.85.0"
+            pytest_args: -m "not slow"
+          # newest, plus the slow training-convergence tests
+          - name: newest + convergence (py3.13, flet 1.x)
+            os: ubuntu-latest
+            python: "3.13"
+            flet: "flet>=0.85,<2"
+            pytest_args: ""
+          # the platform the simulator is developed on
+          - name: windows (py3.11, flet 1.x)
+            os: windows-latest
+            python: "3.11"
+            flet: "flet>=0.85,<2"
+            pytest_args: -m "not slow"
+    defaults:
+      run:
+        working-directory: src
+    steps:
+      - uses: actions/checkout@v4
+      - uses: actions/setup-python@v5
+        with:
+          python-version: ${{ matrix.python }}
+          cache: pip
+          cache-dependency-path: src/requirements.txt
+      - name: Install dependencies
+        run: |
+          python -m pip install --upgrade pip
+          python -m pip install -r requirements.txt "${{ matrix.flet }}" pytest
+      - name: Run tests
+        run: python -m pytest -q ${{ matrix.pytest_args }}
