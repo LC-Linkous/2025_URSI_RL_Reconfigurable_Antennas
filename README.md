@@ -14,7 +14,8 @@ This repository accompanies the paper *"Reinforcement Learning Controlled Mechan
 > and extended: a Flet GUI, a Friis link budget, blind vs. privileged sensing
 > modes, measured-pattern loading, and run export. The hardware build and
 > tutorials from the original presentation are being revised and are
-> temporarily removed. See [Roadmap](#roadmap).
+> temporarily removed (see [Roadmap](#roadmap)); a new
+> [simulator tutorial series](docs/tutorials/README.md) covers the software.
 
 <p align="center">
   <img src="media/main_screen.png" width="850" alt="Main simulator window: 3D scene with TX and RX antennas on the left, configuration tabs and status log on the right">
@@ -57,6 +58,7 @@ This repository accompanies the paper *"Reinforcement Learning Controlled Mechan
   README.md              this file: overview and GUI reference
   CITATION.cff           how to cite this work
   media/                 screenshots used in this README
+  docs/tutorials/        step-by-step simulator tutorials, Parts 0-7
   src/
     README.md            simulator internals: RL method, equations, architecture, tests
     requirements.txt     Python dependencies
@@ -110,6 +112,8 @@ The same tests run automatically on every push to GitHub (Python 3.10 with Flet 
 3. Switch **RX sensing** to *Encoder only* and press **Apply** (this starts a fresh Q-table). Raise **episodes** to about 2000 and press **Start**. The blind RX learns from received power alone; it needs more episodes before every greedy-demo episode succeeds, and what it learns only works for this antenna layout ([tutorial Part 2](docs/tutorials/02-going-blind.md)).
 4. Switch **Scenario** to *Track* and **Track drift** to *Position*, press **Apply**, and train again. The TX now moves around the RX every 30 steps and the RX has to re-point to keep the link.
 5. Press **Export run** to save the learning curve and trajectory data under `exports/`.
+
+For a guided version of these steps and more (the link budget, measured patterns, reproducible sweeps, and extending the code), work through the **[simulator tutorials](docs/tutorials/README.md)**.
 
 ## GUI reference
 

@@ -323,8 +323,8 @@ policy.
 
 ## Next
 
-Part 7 (planned) is for developers: extending the simulator with a new reward
-term or sensing mode.
+[Part 7, Extending the simulator](07-extending-the-simulator.md) is for
+developers: trying a new reward term and adding a sensing mode.
 
 For the details behind this part, see
 [the Q-learning update](../../src/README.md#q-learning-update),

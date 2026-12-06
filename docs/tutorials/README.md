@@ -16,7 +16,7 @@ through them in order the first time.
 | 4 | [The link budget](04-link-budget.md) | work the margin out by hand, and see what distance, power, frequency, sensitivity and beamwidth do to it | Ready |
 | 5 | [Real antenna patterns](05-real-antenna-patterns.md) | load a CSV pattern, see where the link closes, and why a real beam can trap the learning RX | Ready |
 | 6 | [Experiments you can reproduce](06-reproducible-experiments.md) | repeat a run exactly, save and reload a Q-table, and run a small sweep with enough seeds to trust it | Ready |
-| 7 | Extending the simulator | add a reward term or a sensing mode (for developers) | Planned |
+| 7 | [Extending the simulator](07-extending-the-simulator.md) | find your way around the code, try a reward term from a script, and add and test a new sensing mode (for developers) | Ready |
 
 ## Before you start
 

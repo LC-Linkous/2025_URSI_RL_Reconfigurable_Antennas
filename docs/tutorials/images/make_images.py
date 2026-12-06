@@ -728,8 +728,59 @@ def part6():
               f"{res[0][2]:.3f}")
 
 
+# ---------------- Part 7 ----------------
+
+def part7():
+    """Run Part 7 as a reader would: the movement-cost script on an
+    unchanged copy, then the tutorial's diffs applied with git apply, the
+    fast test suite, and the noise sweep on the changed copy."""
+    import re
+    import shutil
+    import subprocess
+    repo = os.path.abspath(os.path.join(HERE, "..", "..", ".."))
+    with open(os.path.join(HERE, "..", "07-extending-the-simulator.md")) as f:
+        text = f.read()
+    scripts = tutorial_scripts("07-extending-the-simulator.md")
+    diffs = re.findall(r"```diff\n(.*?)```", text, re.S)
+    work = tempfile.mkdtemp()
+    copy = os.path.join(work, "repo")
+    shutil.copytree(repo, copy, ignore=shutil.ignore_patterns(
+        ".git", "__pycache__", "exports", ".pytest_cache"))
+    pkg = os.path.join(copy, "src", "rl_antenna_sim")
+    print("\nfor the Part 7 text:")
+
+    def pytest_fast():
+        out = subprocess.run(
+            [sys.executable, "-m", "pytest", "-q", "-m", "not slow"],
+            cwd=pkg, capture_output=True, text=True).stdout
+        return out.strip().splitlines()[-1]
+
+    def script(name):
+        with open(os.path.join(pkg, name), "w") as f:
+            f.write(scripts[name])
+        # plain `python name`, as the tutorial says (the script's folder
+        # must be on sys.path for its imports)
+        r = subprocess.run([sys.executable, name], cwd=pkg,
+                           capture_output=True, text=True)
+        if r.returncode:
+            raise RuntimeError(r.stderr)
+        return r.stdout
+
+    print("  tests before:", pytest_fast())
+    print("  movement_cost.py ->\n" + script("movement_cost.py"))
+    for i, d in enumerate(diffs):
+        patch = os.path.join(work, f"part7_{i}.diff")
+        with open(patch, "w") as f:
+            f.write(d)
+        subprocess.run(["git", "apply", patch], cwd=copy, check=True)
+    print(f"  applied {len(diffs)} diff blocks")
+    print("  tests after: ", pytest_fast())
+    print("  noise_sweep.py ->\n" + script("noise_sweep.py"))
+    print("  changed copy for the GUI screenshot:", copy)
+
+
 if __name__ == "__main__":
-    wanted = set(sys.argv[1:]) or {"0", "1", "2", "3", "4", "5", "6"}
+    wanted = set(sys.argv[1:]) or {"0", "1", "2", "3", "4", "5", "6", "7"}
     if "0" in wanted:
         part0(make_app())
     if wanted & {"1", "2"}:
@@ -744,3 +795,5 @@ if __name__ == "__main__":
         part5()
     if "6" in wanted:
         part6()
+    if "7" in wanted:
+        part7()
