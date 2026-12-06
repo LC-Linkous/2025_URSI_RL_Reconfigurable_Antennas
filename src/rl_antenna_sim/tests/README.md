@@ -1,6 +1,6 @@
 # Tests
 
-Run the fast suite (everything except training convergence, under a minute):
+Run the fast suite (everything except training convergence, a minute or two):
 
 ```bash
 python -m pytest -m "not slow"

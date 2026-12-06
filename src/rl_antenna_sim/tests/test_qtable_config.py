@@ -8,8 +8,6 @@
 #   Author(s): Lauren Linkous (LINKOUSLC@vcu.edu)
 ##--------------------------------------------------------------------\
 
-import os
-
 import numpy as np
 import pytest
 

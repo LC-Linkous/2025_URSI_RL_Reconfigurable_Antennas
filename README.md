@@ -96,11 +96,12 @@ python main.py --web             # add --port 8550 to choose the port
 
 The first `--web` launch downloads Flet's web component, so it needs an internet connection once.
 
-Run the tests from the same folder:
+Run the tests from the same folder (they need `pytest`, which isn't in `requirements.txt`):
 
 ```bash
-python -m pytest -m "not slow"   # unit tests (under a minute)
-python -m pytest                 # everything, including training-convergence runs (~3 min)
+pip install pytest
+python -m pytest -m "not slow"   # unit tests (a minute or two)
+python -m pytest                 # everything, including training-convergence runs (about 5 min)
 ```
 
 The same tests run automatically on every push to GitHub (Python 3.10 with Flet 0.85, Python 3.13 with the latest Flet 1.x, and Windows); the **Tests** badge above shows the latest result.
@@ -137,14 +138,14 @@ The scene title shows the run state, scenario (and Track drift type) and sensing
 ### Experiment tab
 
 <p align="center">
-  <img src="media/experiment_tab.PNG" width="420" alt="Experiment tab with Scenario, RX sensing and TX aim dropdowns and track drift settings">
+  <img src="media/experiment_tab.PNG" width="420" alt="Experiment tab with Scenario and RX sensing dropdowns, the TX pan offset field and Track drift settings">
 </p>
 
 | Option | Choices | Default | Meaning |
 | ------ | ------- | ------- | ------- |
 | **Scenario** | Search / Track | Search | *Search*: the TX is fixed and the RX starts at a random orientation. *Track*: the RX starts within a few degrees of alignment, and every N steps the TX drifts (see **Track drift**). The RX is not told when this happens. |
 | **RX sensing** | Pointing error / Encoder only / Encoder + signal | Pointing error | *Pointing error*: the RX state is its signed pan/tilt error to the TX, so it effectively knows the bearing. *Encoder only*: the RX state is only its own absolute pan/tilt; the target direction comes only through the received-power reward. *Encoder + signal*: the encoder pose plus the link margin in five coarse levels (below −20, −20 to −10, −10 to −3, −3 to 0, and ≥ 0 dB), so the RX can tell a lost link from a good one at the same pose. |
-| **TX pan offset** | −90 to 90° | 0 | How far the TX is aimed off the RX, in pan. 0 aims it straight at the RX. An offset lowers the link margin, so the RX has to point more precisely (6° is a good "slightly off" setting). With the defaults the link stops closing at about 14°; **Start** warns when the link can't close even with the RX perfectly aligned. |
+| **TX pan offset** | −90 to 90° | 0 | How far the TX is aimed off the RX, in pan. 0 aims it straight at the RX. An offset lowers the link margin, so the RX has to point more precisely (6° is a good "slightly off" setting). With the defaults the link stops closing between 12° and 13°; **Start** warns when the link can't close even with the RX perfectly aligned. |
 | **Track drift** | Beam / Position | Beam | Track only. *Beam*: the TX rotates in place. The RX's best pointing never changes; only the received power drops, so this tests holding alignment. *Position*: the TX moves around the RX at a fixed distance and keeps aiming at it, so the RX's best pointing moves and the RX has to re-point. |
 | **drift every N steps** | integer | 30 | Track only: how often the TX drifts. 0 turns drift off. |
 | **drift size (deg)** | 0–90 | 6 | Track only: maximum change per drift event in azimuth (half this in elevation). In *Beam* mode it is the TX's rotation; in *Position* mode it is how far the TX's bearing, seen from the RX, moves. Total drift is capped at twice this value in azimuth and once this value in elevation. |
@@ -237,7 +238,7 @@ Pattern files are read through the file picker, which works the same in the desk
 
 ### Exported files
 
-**Export run** writes `exports/run_<timestamp>_<scenario>_<sensing>/` containing:
+**Export run** writes `exports/run_<timestamp>_<scenario>_<sensing>/` (with `_2`, `_3`, … added if you export more than once in the same second) containing:
 
 | File | Contents |
 | ---- | -------- |
@@ -258,6 +259,7 @@ These are current behaviors worth knowing when interpreting results.
 ## Roadmap
 
 - **Hardware tutorials:** the mechanical build from the original presentation (servo rail, LoRa link, spectrum-analyzer reader, patch antennas) is being revised with an updated parts list and will return after re-testing.
+- **Beyond tabular Q-learning:** learners that can get past local maxima such as the pattern bumps under [Known limitations](#known-limitations); `sample_pattern.csv` is a ready-made test case.
 - **Hardware-in-the-loop mode:** drive the same RL code from real servo positions and measured power instead of the simulated link budget. The simulator will remain runnable without hardware.
 
 ## Resources

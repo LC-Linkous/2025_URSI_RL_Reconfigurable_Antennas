@@ -7,16 +7,16 @@ Each part has a goal, numbered steps, what to look for while it runs, and a few
 questions to check your understanding. Parts build on each other, so work
 through them in order the first time.
 
-| Part | Title | You'll learn to | Status |
-| ---- | ----- | --------------- | ------ |
-| 0 | [Install and tour](00-install-and-tour.md) | install the simulator, run it, and read the window | Ready |
-| 1 | [Your first training run](01-first-training-run.md) | train the RX to find the TX, replay the policy, export and plot the results | Ready |
-| 2 | [Going blind](02-going-blind.md) | train from received power alone, map what the RX learned, and see where it breaks | Ready |
-| 3 | [Tracking a moving transmitter](03-tracking.md) | keep a link while the TX drifts, and see what each sensing mode needs to follow it | Ready |
-| 4 | [The link budget](04-link-budget.md) | work the margin out by hand, and see what distance, power, frequency, sensitivity and beamwidth do to it | Ready |
-| 5 | [Real antenna patterns](05-real-antenna-patterns.md) | load a CSV pattern, see where the link closes, and why a real beam can trap the learning RX | Ready |
-| 6 | [Experiments you can reproduce](06-reproducible-experiments.md) | repeat a run exactly, save and reload a Q-table, and run a small sweep with enough seeds to trust it | Ready |
-| 7 | [Extending the simulator](07-extending-the-simulator.md) | find your way around the code, try a reward term from a script, and add and test a new sensing mode (for developers) | Ready |
+| Part | Title | You'll learn to |
+| ---- | ----- | --------------- |
+| 0 | [Install and tour](00-install-and-tour.md) | install the simulator, run it, and read the window |
+| 1 | [Your first training run](01-first-training-run.md) | train the RX to find the TX, replay the policy, export and plot the results |
+| 2 | [Going blind](02-going-blind.md) | train from received power alone, map what the RX learned, and see where it breaks |
+| 3 | [Tracking a moving transmitter](03-tracking.md) | keep a link while the TX drifts, and see what each sensing mode needs to follow it |
+| 4 | [The link budget](04-link-budget.md) | work the margin out by hand, and see what distance, power, frequency, sensitivity and beamwidth do to it |
+| 5 | [Real antenna patterns](05-real-antenna-patterns.md) | load a CSV pattern, see where the link closes, and why a real beam can trap the learning RX |
+| 6 | [Experiments you can reproduce](06-reproducible-experiments.md) | repeat a run exactly, save and reload a Q-table, and run a small sweep with enough seeds to trust it |
+| 7 | [Extending the simulator](07-extending-the-simulator.md) | find your way around the code, try a reward term from a script, and add and test a new sensing mode (for developers) |
 
 ## Before you start
 

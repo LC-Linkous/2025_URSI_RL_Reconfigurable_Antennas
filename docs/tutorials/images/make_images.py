@@ -661,8 +661,6 @@ def part6():
         app.run_settings = {"rl": dict(v), "exp": app.tab_exp.values()}
         app.trainer.run(v["episodes"])
         runs.append(export_run(app, base_dir=exports))
-        import time
-        time.sleep(1.1)                  # distinct export folder names
     rel = [os.path.relpath(r, work).replace(os.sep, "/") for r in runs]
     out = run_script(scripts["compare_runs.py"], work, replace=(
         ("exports/run_20261205_151822_search_error", rel[0]),

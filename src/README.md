@@ -45,7 +45,7 @@ high-level overview of the wider project, see the repository root README.
 From this folder (`src/`):
 
 ```bash
-pip install -r requirements.txt
+pip install -r requirements.txt pytest   # pytest only for the tests
 cd rl_antenna_sim
 python main.py                   # launch the GUI (desktop window)
 python main.py --web             # or open it in a web browser (--port N)
@@ -69,6 +69,8 @@ animates live as the RX searches.
 
 - Python 3.10+
 - `flet >= 0.85, < 2` (GUI; tested on 0.85 and 1.x), `numpy`, `matplotlib`
+- `pytest`, only to run the tests; `pandas`, only for the tutorials' analysis
+  scripts
 
 The GUI runs as a desktop window or, with `--web`, in a web browser (the first
 `--web` launch downloads Flet's web component, so it needs internet once). The
@@ -115,7 +117,7 @@ Selects which experiment runs and what the RX is allowed to observe.
 | ------ | ------- | ------- | ------- |
 | **Scenario** | Search / Track | Search | *Search*: the TX is fixed and the RX starts at a random orientation. *Track*: the RX starts within a few degrees of alignment and the TX drifts every N steps; the RX is not told when. See [Scenarios and TX drift](#scenarios-and-tx-drift). |
 | **RX sensing** | Pointing error / Encoder only / Encoder + signal | Pointing error | What the RX state contains. See [Sensing modes](#sensing-modes-privileged-vs-blind). |
-| **TX pan offset** | −90 to 90° | 0 | How far the TX is aimed off the RX, in pan; 0 aims it straight at the RX. An offset lowers the link margin, so the RX has to point more precisely (6° is a good "slightly off" value). With the defaults the link stops closing at about 14°; **Start** warns when the link can't close even with the RX perfectly aligned. |
+| **TX pan offset** | −90 to 90° | 0 | How far the TX is aimed off the RX, in pan; 0 aims it straight at the RX. An offset lowers the link margin, so the RX has to point more precisely (6° is a good "slightly off" value). With the defaults the link stops closing between 12° and 13°; **Start** warns when the link can't close even with the RX perfectly aligned. |
 | **Track drift** | Beam / Position | Beam | Track only. *Beam*: the TX rotates in place. *Position*: the TX moves around the RX and keeps aiming at it. |
 | **drift every N steps** | integer ≥ 0 | 30 | Track only: how often the TX drifts. 0 turns drift off. |
 | **drift size (deg)** | 0–90 | 6 | Track only: maximum change per drift event in azimuth (half this in elevation). Total drift is capped at twice this value in azimuth and once this value in elevation. |
@@ -541,8 +543,8 @@ than a backlog.
 ## Tests
 
 ```bash
-python -m pytest -m "not slow"   # fast: everything but convergence (under a minute)
-python -m pytest                 # everything, including training convergence (~3 min)
+python -m pytest -m "not slow"   # fast: everything but convergence (a minute or two)
+python -m pytest                 # everything, including training convergence (about 5 min)
 ```
 
 Run these from `src/` or `src/rl_antenna_sim/`. GitHub Actions
@@ -590,4 +592,6 @@ dialogs and settings with a stand-in page. See `tests/README.md` for how to add 
 - **New settings**: add a check to `sim/validation.py` and a test in
   `tests/test_validation.py`.
 
-Requires `flet >= 0.85, < 2`.
+[Tutorial Part 7](../docs/tutorials/07-extending-the-simulator.md) walks
+through two of these: a reward term tried from a script, and a new sensing
+mode added and tested.

@@ -185,9 +185,14 @@ def export_run(app, base_dir=None):
     stamp = time.strftime("%Y%m%d_%H%M%S")
     snap = getattr(app, "run_settings", None)
     ev = snap["exp"] if snap else app.tab_exp.values()
-    folder = os.path.join(base_dir,
-                          f"run_{stamp}_{ev['scenario']}_{ev['sensing']}")
-    os.makedirs(folder, exist_ok=True)
+    name = f"run_{stamp}_{ev['scenario']}_{ev['sensing']}"
+    folder = os.path.join(base_dir, name)
+    # two exports in the same second must not overwrite each other
+    n = 2
+    while os.path.exists(folder):
+        folder = os.path.join(base_dir, f"{name}_{n}")
+        n += 1
+    os.makedirs(folder)
 
     # config / provenance
     with open(os.path.join(folder, "run_config.json"), "w") as f:

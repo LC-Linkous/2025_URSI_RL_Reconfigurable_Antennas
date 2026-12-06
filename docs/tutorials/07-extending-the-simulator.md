@@ -61,7 +61,7 @@ python -m pytest -m "not slow"
 ```
 
 ```text
-167 passed, 7 deselected in 70s
+168 passed, 7 deselected in 85.84s (0:01:25)
 ```
 
 (The 7 deselected tests train the RX end to end and take a few minutes; run
@@ -327,7 +327,7 @@ python -m pytest -m "not slow"
 ```
 
 ```text
-170 passed, 7 deselected in 70s
+171 passed, 7 deselected in 115.16s (0:01:55)
 ```
 
 Three more than before, and nothing else broke.

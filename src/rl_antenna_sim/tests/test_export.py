@@ -73,6 +73,19 @@ def test_export_writes_all_artifacts(env, trainer_factory, tmp_path):
     assert cfg["nodes"]["RX"]["sensitivity_dbm"] == -30
 
 
+def test_exports_in_the_same_second_get_separate_folders(
+        env, trainer_factory, tmp_path, monkeypatch):
+    import rl.export
+    monkeypatch.setattr(rl.export.time, "strftime",
+                        lambda fmt, *a: "20260101_120000")
+    app = _AppStub(env, trainer_factory(env, episodes=3))
+    first = export_run(app, base_dir=str(tmp_path))
+    second = export_run(app, base_dir=str(tmp_path))
+    assert first != second
+    assert second.endswith("_2")
+    assert len(os.listdir(first)) == len(os.listdir(second)) == 5
+
+
 def test_export_refuses_when_empty(env, trainer_factory, tmp_path):
     tr = trainer_factory(env)            # no episodes run
     app = _AppStub(env, tr)
